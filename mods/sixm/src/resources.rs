@@ -556,7 +556,8 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
 }
 
 /// `map.location(x?, y?, z?)`: the names the game gives a place, or where
-/// our own ped is: `{street, cross}`, nil where it has none. Read only.
+/// our own ped is: `{street, cross}`, `cross` another street close by
+/// (usually the one that crosses), nil where it has none. Read only.
 /// False when this build can't read them, or there is no ped yet.
 fn map_location(
     vm: &Vm,

@@ -1,10 +1,13 @@
-//! `map.location`: the street at a place and the one that crosses it there,
-//! as the game writes them, in the language the player's game is set to.
+//! `map.location`: the street at a place and another one close by, usually
+//! the one that crosses it, as the game writes them, in the language the
+//! player's game is set to.
 //!
-//! `GET_STREET_NAME_AT_COORD` (title+0x445D900 -> 0x4486500) looks at the
-//! road nodes within 40 m and writes two 32-bit text labels, the street's
-//! and the first other one's, 0 without. VISE read that from the title's
-//! code (letilav0/VISE, MIT, `docs/re-deep/zones-pathfind-scripts-1.0.2.1.md`,
+//! `GET_STREET_NAME_AT_COORD` (title+0x445D900 -> 0x4486500) looks at up
+//! to 10 of the closest road nodes within 40 m and writes two 32-bit text
+//! labels: the street's, and the first different one's among those nodes, 0
+//! without. Nothing known says the two must meet, so the second may be a
+//! parallel or nearby road. VISE read that from the title's code
+//! (letilav0/VISE, MIT, `docs/re-deep/zones-pathfind-scripts-1.0.2.1.md`,
 //! build `1.0.2.1`); the slots agree with our catalog (`v q q`). No code is
 //! taken from it. The words are the label's in the title's loaded texts
 //! ([`crate::game_text`]). Not checked in the game yet: `mod sixm location`
@@ -15,7 +18,9 @@
 
 use larp_mod_api::{Args, Mod, Vector3, game, natives as n};
 
-/// What the game calls a place; `None` where it has no name.
+/// What the game calls a place; `None` where it has no name, or the name's
+/// text isn't loaded. `cross` is another street close by, usually the one
+/// that crosses.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Names {
     pub(crate) street: Option<String>,
@@ -27,7 +32,7 @@ pub(crate) fn supported(m: &Mod) -> bool {
     m.native_exists(n::GET_STREET_NAME_AT_COORD) && crate::game_text::readable()
 }
 
-/// The labels of the street at `at` and of its crossing.
+/// The labels of the street at `at` and of the other one close by.
 fn labels(m: &Mod, at: Vector3) -> Option<(u32, u32)> {
     // Four bytes are written to each; the rest is room to spare until this
     // has been seen in the game.
@@ -114,7 +119,7 @@ mod tests {
         let cross = Some("5th Street".to_owned());
         assert_eq!(names((1, 2), words), Names { street: street.clone(), cross });
         assert_eq!(names((1, 0), words), Names { street: street.clone(), cross: None });
-        // The same street is no crossing.
+        // The same street is not another one.
         assert_eq!(names((1, 1), words), Names { street, cross: None });
         // Open country, a text that isn't loaded, an empty one.
         assert_eq!(names((0, 0), words), Names::default());

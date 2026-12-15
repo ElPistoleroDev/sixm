@@ -2057,8 +2057,9 @@ pub mod path {
     pub const GET_SAFE_COORD_FOR_PED: u64 = 0x75be663549e37178;
     /// `void GET_STREET_NAME_AT_COORD(Vector3 at, uint32_t* street, uint32_t* cross)`
     ///
-    /// title+0x445D900 -> 0x4486500. Not called in the game by us. Writes two 32-bit text labels: the
-    /// street of the road nodes within 40 m, and the first other street among them (0 without). Layout read
+    /// title+0x445D900 -> 0x4486500. Not called in the game by us. Looks at up to 10 of the closest road
+    /// nodes within 40 m and writes two 32-bit text labels: the street, and the first different street
+    /// among those nodes (0 without), which may be a parallel or nearby road, not a crossing. Layout read
     /// from the title's code by VISE (letilav0/VISE, MIT, docs/re-deep/zones-pathfind-scripts-1.0.2.1.md);
     /// the slots agree with our catalog.
     ///
