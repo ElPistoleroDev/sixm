@@ -1,0 +1,36 @@
+# Not for merging. Builds the two client DLLs of this branch for in-game testing, as
+# docs/dev/building.md says, and keeps them with the run. Nothing is signed or released.
+name: test build
+
+on:
+  push:
+    branches: ['test-build/**']
+
+permissions:
+  contents: read
+
+jobs:
+  dlls:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build sixm.dll (with pages) and sixm_host.dll
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+          ./tools/build_nui.ps1
+          cargo build --release --locked -p sixm-host
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/sixm.dll, target/release/sixm_host.dll out
+          Get-FileHash out/*.dll | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sixm-map-location-test
+          path: out
+          retention-days: 14
+          if-no-files-found: error
