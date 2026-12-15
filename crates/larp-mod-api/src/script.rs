@@ -3502,9 +3502,14 @@ pub mod path {
     pub fn get_safe_coord_for_ped(m: &Mod, p0: Vector3, p1: bool, p2: u64, p3: i32) -> Option<bool> {
         m.call(crate::natives::path::GET_SAFE_COORD_FOR_PED, &Args::new().vector(p0).bool(p1).u64(p2).int(p3)).map(|r| r.bool())
     }
-    /// `void GET_STREET_NAME_AT_COORD(Vector3 p0, Any p1, Any p2)`
-    pub fn get_street_name_at_coord(m: &Mod, p0: Vector3, p1: u64, p2: u64) -> Option<()> {
-        m.call(crate::natives::path::GET_STREET_NAME_AT_COORD, &Args::new().vector(p0).u64(p1).u64(p2)).map(|_| ())
+    /// `void GET_STREET_NAME_AT_COORD(Vector3 at, uint32_t* street, uint32_t* cross)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    ///
+    /// # Safety
+    /// The pointers must be valid for the native to write through.
+    pub unsafe fn get_street_name_at_coord(m: &Mod, at: Vector3, street: *mut u32, cross: *mut u32) -> Option<()> {
+        m.call(crate::natives::path::GET_STREET_NAME_AT_COORD, &Args::new().vector(at).ptr(street).ptr(cross)).map(|_| ())
     }
     /// `Any GET_VEHICLE_NODE_IS_SWITCHED_OFF(Any p0)`
     pub fn get_vehicle_node_is_switched_off(m: &Mod, p0: u64) -> Option<u64> {

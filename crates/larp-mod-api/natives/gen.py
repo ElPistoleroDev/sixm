@@ -41,6 +41,7 @@ PARAMS = {
     "float*": ("*mut f32", "ptr", 1),
     "int*": ("*mut i32", "ptr", 1),
     "uint64_t*": ("*mut u64", "ptr", 1),
+    "uint32_t*": ("*mut u32", "ptr", 1),
 }
 
 # Return type -> (Rust type, how a Result4 `r` gives it).

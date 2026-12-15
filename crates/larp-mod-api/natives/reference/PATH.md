@@ -2,7 +2,7 @@
 
 | hash | name | signature | status | notes |
 |---|---|---|---|---|
-| 4B3E1B3FD14BEF8D | GET_STREET_NAME_AT_COORD | void GET_STREET_NAME_AT_COORD(Vector3 p0, Any p1, Any p2) | db | title+0x445d900 |
+| 4B3E1B3FD14BEF8D | GET_STREET_NAME_AT_COORD | void GET_STREET_NAME_AT_COORD(Vector3 at, uint32_t* street, uint32_t* cross) | untested | title+0x445D900 -> 0x4486500. Not called in the game by us. Writes two 32-bit text labels: the street of the road nodes within 40 m, and the first other street among them (0 without). Layout read from the title's code by VISE (letilav0/VISE, MIT, docs/re-deep/zones-pathfind-scripts-1.0.2.1.md); the slots agree with our catalog. |
 | EA14A239DDF47B1B |  | slots `i i` -> `-` |  | title+0x445d960 |
 | 95A9533DC8877A64 |  | slots `i i` -> `-` |  | title+0x445d9b0 |
 | 84A07D673D6789C5 |  | slots `i i i` -> `-` |  | title+0x445da00 |
