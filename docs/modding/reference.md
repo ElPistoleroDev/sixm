@@ -51,7 +51,9 @@ Commands call `fn(source, args, raw)`. Console source is 0; client uses its own 
 ## Server
 
 Moderation also uses `moderate` for goto, bring and acceptbring (code in reason)
-from a live player command. Reserve `moderation:move` for server replies.
+from a live player command, and for admin moves: `tp` (the destination's id in
+reason, `"<id> force"` to move an admin too) and `tp_group` (`"force"` in
+reason for the same). Reserve `moderation:move` for server replies.
 
 A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 
@@ -65,6 +67,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Returns whether there are more requests to process. | `step_move_group(moves == "admin")` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
+| `chat.admin_tag` | none | Only in chat. `[admin_tag]` from server.toml: `{enabled, text, color={r,g,b}, brackets, bold, colours, length}`, with `colours` the names a tag's colour may be given by and `length` the longest word. | `chat.admin_tag().text` |
 | `commands` | none | List of resource command records `{name, help, restricted, resource, usage, details, complete}`. | `commands()` |
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
@@ -101,11 +104,20 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `skin.set` | `hex` | Void. Request a ped by 64-bit hex string; optional `0x`. Invalid hex raises. | `skin.set(pedHex)` |
 | `skin.reset` | none | Void. Request return to original appearance. | `skin.reset()` |
 | `skin.current` | none | 16-digit hex model string or nil. | `skin.current()` |
+| `anim.play` | `dict, clip, opts?` | True. Plays a clip on your own ped by dictionary and clip name (printable, 1 to 200 characters), loaded first and started within 5 s or dropped. `opts.mode`: `"loop"` (default) runs until stopped or for `opts.duration`; `"once"` needs the clip's length as `opts.duration` and ends after it (without a duration a one-shot holds its last frame). `opts.duration`: whole ms, 1 to 600000. `opts.cancel_on_move`: walking (W, A, S, D or the left stick) ends it. `opts.prop = {model = hex, bone = number}`: that object is in the hand on that bone while the clip plays and goes with it; the others see it when held items are on (client and server). The whole body plays it: the ped does not walk meanwhile. Others see it through the body pose when their copy of you has your model. Replaces what any resource played; bad options raise. | `anim.play(dict, "idle_a", {mode = "loop", duration = 30000, cancel_on_move = true})` |
+| `anim.stop` | `blend?` | Boolean: whether this resource had a clip asked for or running, which then ends (blend 0 to 10, default 1). | `anim.stop()` |
+| `anim.playing` | none | Boolean: this resource's clip is asked for or the game plays it. A stopped resource's clip ends with it. | `anim.playing()` |
 | `waypoint` | none | Three numbers x, y, z or nil if unavailable. Read only; map z is not ground. | `local x,y,z = waypoint()` |
 | `teleport.to` | `x, y, z, ground?` | Void. Request a move. Optional true ignores map height and requires a ground reading from above before landing. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z)` |
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
+| `teleport.sky_optional` | `may` | Void. Whether this player may turn the sky camera off with `skycam off` (otherwise it stays on); false again once off the server. The waypoint resource passes whether they are an admin. | `teleport.sky_optional(true)` |
 | `teleport.player` | `who` | Void. Go near a player, as `/tp who` does: a name start or `#id`. Errors if empty. | `teleport.player("#5")` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
+| `car.repair` | none | Boolean, and why when false. Repairs the car you drive: its body, windows and doors. Only from the driver's seat of your own car, standing still, in free roam; otherwise false and a short reason. A car that isn't damaged is not touched (false, "The car is not damaged."): calling it every frame is safe. The body reads full on the next frames; read `car.health()` to see it. Queues nothing, so nothing to give back when the resource stops. | `car.repair()` |
+| `car.flip` | none | Boolean, and why when false. Stands the car you drive back on its wheels, in place. Same rules as `car.repair`, and the car must be on its side or roof with no other player within 3 metres. | `car.flip()` |
+| `car.health` | none | Table `{body, parts}` for the car you are in (any seat), or nil when not in one or it is wrecked. `body` is body health as the game reads it, 0 to 1. `parts` is a whole number of bits: broken windows from bit 0, broken doors from bit 8. Read only: there is no setter for body, engine or tank health, because setting body health again keeps a record in the game for good and engine health does not read back what was set. | `local h = car.health()` |
+| `god` | `on` | Only in god. True makes your own character invincible until false, the resource stops or you leave the server; set again on a new character, and other players' hits aren't applied. Protection the game gave itself is left alone. The server's god resource lets only admins ask. Nil in older games. | `god(true)` |
+| `god_state` | none | Only in god. Boolean: god mode is on now, as the game has done it. Nil while a change asked for is still pending (also an off the game hasn't managed yet). Missing in older games. | `god_state()` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
 | `ui.show` | `surface, columns, rows` | Boolean success. HUD unavailable while console open. Invalid surface raises. | `ui.show("left", 20, {{spans={{0,"Hi"}}}})` |
@@ -155,6 +167,7 @@ The functions down to `race.world` are limited to the named resources. The rest 
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
+| `chat.set_tags` | `list` | Only `chat`. Void. Admins' tags for their nameplates, replacing the last list: up to 64 `{id, name, text, color={r,g,b}, bold}`; text 1-24 characters. A tag shows only while that ID has that name. Bad entries are left out; older games lack it. | `chat.set_tags({{id=5,name="Ann",text="[Admin]",color={230,60,60}}})` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
 | `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid`, `start` or `organizer` (blips; `start` is a saved race's start, marked on the ground too; `organizer` is where a race organizer stands, the blip alone); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
 | `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
@@ -210,8 +223,9 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
-| `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name. Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
-| `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
+| `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name, and tag `{text,color={r,g,b},bold}` (an admin's, shown before the name). Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
+| `chat:tags` | `list` | Client. Every admin's tag here, `{{id,name,text,color={r,g,b},bold}, ...}`, for nameplates: sent on joining and whenever it changes. | `net.on("chat:tags", function(list) end)` |
+| `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete,after}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. Optional `after` maps a first value to Tab's words for the second, as /tag's `{colour={...},bold={"on","off"}}`; optional `player_first` lets the first value be a player's `#id` (Tab lists players after `#`), the words then following it. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
@@ -234,6 +248,9 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:starts` | `list, open` | Client, on joining and when races change. Each saved race's start `{name,x,y,z}`; `open` the name of the race taking racers, or false. | `net.on("race:starts", fn)` |
 | `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
 | `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
+| `god:set` | `on` | Client. From the god resource, only to an admin who asked: true or false for `god`. | `net.on("god:set", fn)` |
+| `god:done` | `src, on, could` | Server. The game's answer to `god:set`, once `god_state()` shows it applied: `could` false when it has no `god`. Only says what chat reports; it never turns god mode on. | `net.emit("god:done", true, true)` |
+| `god:hello` | `src` | Server. The game's god script started: an admin with god mode on is sent `god:set` true again. | `net.emit("god:hello")` |
 | `race:car` | `serial, object` | Client, to a racer. The race's car the server made for them on the grid; the client seats them in it. | `net.on("race:car", fn)` |
 | `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid (this racer's own spot) an array or false; `world` `{hour,minute,weather,traffic}`. | `net.on("race:track", fn)` |
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
