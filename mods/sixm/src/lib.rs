@@ -372,6 +372,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "net", || net::tick(&ticker));
         if discord::available() { discord::sample(net::joined(), story::active(&ticker)); }
         timed(&ticker, "tp", || tp::tick(&ticker));
+        timed(&ticker, "car out", || tp::out::tick(&ticker));
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
         fx_trace::tick(&ticker);

@@ -655,6 +655,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     let errors = vm.fire("resource_stopping", &[]);
     crate::anim::release(name);
     crate::car_lights::release(name);
+    crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
     crate::game_text::release(name);
@@ -667,6 +668,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     shared.borrow_mut().release_failed_start(name);
     crate::anim::release(name);
     crate::car_lights::release(name);
+    crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
     crate::game_text::release(name);
@@ -2612,6 +2614,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     vm.function("car", "repair", act("fix"))?;
     vm.function("car", "flip", act("flip"))?;
     car_door_functions(vm, shared, m)?;
+    car_out_function(vm, shared, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
         let Some((body, parts)) = crate::damage::tools::health(&m) else {
@@ -2621,6 +2624,23 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         t.set("body", body)?;
         t.set("parts", parts)?;
         Ok(Some(t))
+    })
+}
+
+/// `car.out_when_removed(car)`: our player is put out of that shared car when
+/// the server removes it (see `tp_out.rs`). True, or false and why. Forgotten
+/// after 10 s, and when the resource stops.
+fn car_out_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, m, owner) = (shared.clone(), m.clone(), vm.name().to_owned());
+    vm.function("car", "out_when_removed", move |_, obj: Value| {
+        let Ok(Some(id)) = crate::car_doors::obj_id(&obj) else {
+            return Err(mlua::Error::runtime("car.out_when_removed: car is a shared car's id"));
+        };
+        let view = sh.borrow();
+        Ok(match crate::tp::out::ask(&m, view.view.as_ref(), &owner, id) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why)),
+        })
     })
 }
 
