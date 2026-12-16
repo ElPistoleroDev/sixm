@@ -103,6 +103,7 @@ apply, including permissions on commands sent through `execute`.
 | `prophide` | `<model hex> [radius] [0/1] [0/1]` | For testing: hides the map's own objects of that model within the radius (default 10 m) of you, with the two flags given (default `1 0`), to learn which flags work. Not checked in the game yet. |
 | `propshow` | `<model hex> [radius] [0/1]` | For testing: shows what `prophide` hid there again. |
 | `waypointprobe` | `[status]` | For testing: tries the three natives that may set the map's waypoint, one after another, and says which one did (`status` shows the answer). Not checked in the game yet. |
+| `armourprobe` | `[amount/status]` | For testing: tries the four natives that may give your character armour (default 50), one after another, and says which one changed it (`status` shows the answer). Not checked in the game yet. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |
 | `settings` | none | Open SixM settings, even when a server's script takes `/settings` in chat. |
 | `rebinds` | none | Open bindings, even when a server's script takes `/rebinds` in chat. |
