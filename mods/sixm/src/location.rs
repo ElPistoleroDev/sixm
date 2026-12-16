@@ -23,6 +23,15 @@
 //! (test-25's "looked up by the game: yes" was SixM's own lookup: the hook
 //! counted it too. It no longer does.)
 //!
+//! test-43: the game never looked a street's label up while watched, and
+//! almost all of its own lookups pass "any table" with the flag off, where
+//! SixM passed it on. So a label is also asked with every selector and flag
+//! the game's lookups were seen to pass ([`game_ways`]). If the label is in
+//! no loaded table either way, its texts may sit in a text block that isn't
+//! loaded: `location probe` asks the title's text block natives about
+//! likely blocks, and `location block <name>` loads one (both call natives
+//! not yet confirmed in the game, so only from the console).
+//!
 //! The area has no known way in: the title has no `GET_NAME_OF_ZONE`, and
 //! what its zone natives take and give is not known well enough to call them.
 
@@ -140,14 +149,32 @@ fn describe(found: &Found) -> String {
     }
 }
 
+/// The selectors and flags the game's own lookups were seen to pass, other
+/// than SixM's own (any table, flag on). Any table with the flag off comes
+/// first: test-43 saw the game pass it 975 times.
+fn game_ways(seen: &[(u64, u32, u32, u32)]) -> Vec<(u64, bool)> {
+    let mut ways = vec![(ANY_TABLE, false)];
+    for &(selector, times, not_by_hash, _) in seen {
+        for (by_hash, used) in [(false, not_by_hash > 0), (true, not_by_hash < times)] {
+            let way = (selector, by_hash);
+            if used && way != (ANY_TABLE, true) && !ways.contains(&way) {
+                ways.push(way);
+            }
+        }
+    }
+    ways
+}
+
 /// The words of `label`: asked the way the game's own lookup asked (for
 /// this label, or one learned from another street), else the words the
-/// game got, else by the first of [`WAYS`]. `as_game(label, selector,
-/// by_hash)` is the lookup.
+/// game got, else by the first of [`WAYS`], else by each of `extra` (the
+/// game's other ways, [`game_ways`]). `as_game(label, selector, by_hash)`
+/// is the lookup.
 fn words_for(
     label: u32,
     game: &GameLookup,
     learned: Option<(u64, bool)>,
+    extra: &[(u64, bool)],
     as_game: impl Fn(u32, u64, bool) -> Found,
 ) -> Option<String> {
     let some = |w: Option<String>| w.filter(|w| !w.trim().is_empty());
@@ -167,7 +194,10 @@ fn words_for(
     {
         return Some(w);
     }
-    first_words(label, |l| as_game(l, ANY_TABLE, true))
+    if let Some(w) = first_words(label, |l| as_game(l, ANY_TABLE, true)) {
+        return Some(w);
+    }
+    extra.iter().find_map(|&(selector, by_hash)| some(words_in(as_game(label, selector, by_hash))))
 }
 
 /// The words of a street's label, which is watched from now on.
@@ -175,7 +205,119 @@ fn words(label: u32) -> Option<String> {
     crate::game_text::watch(label);
     let game = crate::game_text::game_lookup(label);
     learn(&game);
-    words_for(label, &game, learned(), crate::game_text::look_up_as)
+    let extra = game_ways(&crate::game_text::selectors());
+    words_for(label, &game, learned(), &extra, crate::game_text::look_up_as)
+}
+
+/// The console's line for `label` asked each of the game's other ways:
+/// the ways that find something, or that none does.
+fn other_ways(label: u32, ways: &[(u64, bool)], as_game: impl Fn(u32, u64, bool) -> Found) -> String {
+    let found: Vec<String> = ways
+        .iter()
+        .filter_map(|&(selector, by_hash)| {
+            let f = as_game(label, selector, by_hash);
+            (f != Found::Missing).then(|| format!("selector {selector:016x} flag {by_hash}: {}", describe(&f)))
+        })
+        .collect();
+    if found.is_empty() {
+        format!("  the game's other ways ({} tried, any table with the flag off first): no text", ways.len())
+    } else {
+        format!("  the game's other ways: {}", found.join(" | "))
+    }
+}
+
+// The title's text block natives (HUD), as VISE names them and our catalog
+// has them (same addresses, one 32-bit slot in, a 64-bit result out). Not
+// yet confirmed in the game: only `location probe` and `location block`
+// call them.
+const DOES_TEXT_BLOCK_EXIST: u64 = 0xCF71_285B_5BAF_0D63;
+const TEXT_BLOCK_IS_LOADED: u64 = 0xDBAB_40D0_5DCF_1C47;
+const TEXT_BLOCK_IS_STREAMED: u64 = 0x7DA0_B9A6_8707_8D28;
+const TEXT_BLOCK_REQUEST: u64 = 0x0AEF_BBF6_66EB_A88C;
+const DOES_TEXT_LABEL_EXIST: u64 = 0x8BA6_C1B4_5C84_9525;
+
+/// Names a block of street or place names might have.
+const BLOCK_NAMES: [&str; 32] = [
+    "streets", "street", "street_names", "streetnames", "streetname", "roads", "road_names", "roadnames",
+    "zones", "zone_names", "zonenames", "locations", "location", "location_names", "areas", "area_names",
+    "districts", "places", "place_names", "map", "map_names", "pausemap", "minimap", "gps",
+    "navigation", "satnav", "hud", "global", "world", "leonida", "vice_city", "vicecity",
+];
+
+/// A 32-bit native answer: `None` if it can't be asked.
+fn ask(m: &Mod, native: u64, value: u32) -> Option<bool> {
+    m.native_exists(native).then(|| m.call(native, &Args::new().uint(value))).flatten().map(|r| r.bool())
+}
+
+fn yes_no(a: Option<bool>) -> &'static str {
+    match a {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "?",
+    }
+}
+
+/// `location probe`: what the title's text natives say about the street
+/// labels here and about blocks their texts might be in.
+fn probe(m: &Mod, street: u32, cross: u32) -> Vec<String> {
+    let mut lines = vec!["probe (text natives not yet confirmed in the game)".to_owned()];
+    for (what, label) in [("street", street), ("cross", cross)] {
+        if label != 0 {
+            lines.push(format!(
+                "  DOES_TEXT_LABEL_EXIST {what} {label:08x}: {}",
+                yes_no(ask(m, DOES_TEXT_LABEL_EXIST, label))
+            ));
+        }
+    }
+    let mut blocks: Vec<(String, u32)> =
+        BLOCK_NAMES.iter().map(|n| ((*n).to_owned(), crate::game_text::joaat(n))).collect();
+    // Each half of every other selector the game passed, in case one names a block.
+    for (selector, ..) in crate::game_text::selectors() {
+        if selector == ANY_TABLE {
+            continue;
+        }
+        for half in [selector as u32, (selector >> 32) as u32] {
+            if half != 0 && !blocks.iter().any(|(_, h)| *h == half) {
+                blocks.push((format!("from selector {selector:016x}"), half));
+            }
+        }
+    }
+    let mut missing = 0;
+    for (name, hash) in &blocks {
+        let exists = ask(m, DOES_TEXT_BLOCK_EXIST, *hash);
+        if exists == Some(false) {
+            missing += 1;
+            continue;
+        }
+        lines.push(format!(
+            "  text block {name} {hash:08x}: exists {}, loaded {}, streamed {}",
+            yes_no(exists),
+            yes_no(ask(m, TEXT_BLOCK_IS_LOADED, *hash)),
+            yes_no(ask(m, TEXT_BLOCK_IS_STREAMED, *hash))
+        ));
+    }
+    lines.push(format!("  {missing} of {} block names don't exist", blocks.len()));
+    lines
+}
+
+/// `location block <name or hash>`: asks the title to load a text block
+/// that exists, then `location` shows whether the street labels have
+/// texts now.
+fn block(m: &Mod, name: &str) -> Result<String, String> {
+    let hash = crate::game_text::parse_label(name).ok_or("block: a name or 8 hex digits")?;
+    match ask(m, DOES_TEXT_BLOCK_EXIST, hash) {
+        Some(true) => {}
+        Some(false) => return Err(format!("text block {hash:08x} doesn't exist")),
+        None => return Err("text blocks can't be asked in this build".into()),
+    }
+    let asked = ask(m, TEXT_BLOCK_REQUEST, hash);
+    let text = format!(
+        "text block {hash:08x}: asked to load ({}), loaded now {}; wait a moment, then location",
+        yes_no(asked),
+        yes_no(ask(m, TEXT_BLOCK_IS_LOADED, hash))
+    );
+    m.log(&text);
+    Ok(text)
 }
 
 /// What the game's own lookup of a label did, for the console.
@@ -270,8 +412,12 @@ pub(crate) fn look(m: &Mod, at: Option<Vector3>) -> Option<Names> {
 /// `mod sixm location [x y z]`: what the game gives for a place, to check it
 /// against the map.
 pub(crate) fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
+    if let ["block", name] = args {
+        return block(m, name);
+    }
+    let probing = matches!(args, ["probe"]);
     let at = match args {
-        [] => game::player_ped(m).and_then(|p| game::coords(m, p)).ok_or("no player")?,
+        [] | ["probe"] => game::player_ped(m).and_then(|p| game::coords(m, p)).ok_or("no player")?,
         [x, y, z] => {
             let number = |w: &str| {
                 w.parse::<f32>()
@@ -281,7 +427,7 @@ pub(crate) fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
             };
             Vector3::new(number(x)?, number(y)?, number(z)?)
         }
-        _ => return Err("location [x y z]".into()),
+        _ => return Err("location [x y z] | location probe | location block <name or hash>".into()),
     };
     if !supported(m) {
         return Err("this build's street names can't be read".into());
@@ -305,8 +451,18 @@ pub(crate) fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
         .map_or_else(|| "?".to_owned(), |r| format!("{:#x}", r.0[0]));
     let mut lines = vec![format!("location {at}, game language {language}")];
     use crate::game_text::{look_up, look_up_as, was_asked};
+    let ways = game_ways(&crate::game_text::selectors());
     lines.extend(report("street", street, look_up, was_asked, &game_street, look_up_as));
+    if street[0] != 0 {
+        lines.push(other_ways(street[0], &ways, look_up_as));
+    }
     lines.extend(report("cross", cross, look_up, was_asked, &game_cross, look_up_as));
+    if cross[0] != 0 {
+        lines.push(other_ways(cross[0], &ways, look_up_as));
+    }
+    if probing {
+        lines.extend(probe(m, street[0], cross[0]));
+    }
     lines.push(if !watching {
         "the game's text lookups: can't be watched in this build".to_owned()
     } else {
@@ -445,16 +601,41 @@ mod tests {
     #[test]
     fn the_games_own_way_wins() {
         // The game found it with selector 7: asked that way again.
-        assert_eq!(words_for(0x10, &seen(7, true, None), None, street_table), Some("Vice Boulevard".into()));
+        assert_eq!(words_for(0x10, &seen(7, true, None), None, &[], street_table), Some("Vice Boulevard".into()));
         // Asked again it gives nothing: the words the game got.
-        assert_eq!(words_for(0x30, &seen(7, true, Some("Got")), None, street_table), Some("Got".into()));
+        assert_eq!(words_for(0x30, &seen(7, true, Some("Got")), None, &[], street_table), Some("Got".into()));
         // The game found nothing: its words are no help.
-        assert_eq!(words_for(0x30, &seen(7, false, Some("Got")), None, street_table), None);
+        assert_eq!(words_for(0x30, &seen(7, false, Some("Got")), None, &[], street_table), None);
         // Not looked up by the game: the way learned from another street.
-        assert_eq!(words_for(0x20, &GameLookup::NotYet, Some((7, true)), street_table), Some("Ocean Drive".into()));
+        assert_eq!(words_for(0x20, &GameLookup::NotYet, Some((7, true)), &[], street_table), Some("Ocean Drive".into()));
         // Else any table, as before.
-        assert_eq!(words_for(0x1111_1111, &GameLookup::NotWatched, None, street_table), Some("Any Table".into()));
-        assert_eq!(words_for(0x20, &GameLookup::NotWatched, Some((ANY_TABLE, true)), street_table), None);
+        assert_eq!(words_for(0x1111_1111, &GameLookup::NotWatched, None, &[], street_table), Some("Any Table".into()));
+        assert_eq!(words_for(0x20, &GameLookup::NotWatched, Some((ANY_TABLE, true)), &[], street_table), None);
+        // One of the game's other ways has it.
+        assert_eq!(
+            words_for(0x20, &GameLookup::NotWatched, None, &[(ANY_TABLE, false), (7, false)], street_table),
+            Some("Ocean Drive".into())
+        );
+    }
+
+    #[test]
+    fn the_games_ways_are_every_selector_and_flag_it_passed() {
+        let seen = [(ANY_TABLE, 975, 900, 1), (0x4e7_1ba2_44b4, 12, 0, 2), (9, 4, 4, 3)];
+        assert_eq!(game_ways(&seen), [(ANY_TABLE, false), (0x4e7_1ba2_44b4, true), (9, false)]);
+        assert_eq!(game_ways(&[]), [(ANY_TABLE, false)]);
+    }
+
+    #[test]
+    fn other_ways_show_what_finds_something() {
+        let ways = [(ANY_TABLE, false), (7, false)];
+        assert_eq!(
+            other_ways(0x10, &ways, street_table),
+            "  the game's other ways: selector 0000000000000007 flag false: \"Vice Boulevard\""
+        );
+        assert_eq!(
+            other_ways(0x99, &ways, street_table),
+            "  the game's other ways (2 tried, any table with the flag off first): no text"
+        );
     }
 
     #[test]
