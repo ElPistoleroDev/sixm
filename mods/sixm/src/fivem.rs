@@ -364,6 +364,7 @@ impl Game {
         let result = self.m.call(n::BLIP_ADD_FOR_COORDS,
             &Args::new().int(0x1936_5607).vector(Vector3::new(x, y, z)));
         if let Some(h) = result.map(|r| r.int()).filter(|h| *h != 0) {
+            crate::map_icons::made(h);
             self.blips.borrow_mut().insert(h)
         } else {
             SCRIPT_BLIPS.fetch_sub(1, Relaxed);

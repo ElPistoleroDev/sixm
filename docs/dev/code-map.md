@@ -129,6 +129,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `menu.rs`: Welcome and server browser logic.
 - `model_swap.rs`: Remote character model transitions.
 - `native_guards.rs`: Build-specific native guards.
+- `map_icons.rs`: Kinds of the game's own map icons kept off the map for `map.hide_icons`.
 - `net.rs`: Network tick, joining and local state sampling.
 - `npcs.rs`: Shared ambient population.
 - `nui.rs`: Browser resource lifetimes and focus.
