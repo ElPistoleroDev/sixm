@@ -136,6 +136,7 @@ pub fn draw(m: &Mod) {
                         voice: crate::ui::plates::Voice::Quiet,
                         tag: None,
                         plain: Some(l.color),
+                        lettering: crate::ui::plates::Lettering::default(),
                     });
                 }
             }

@@ -46,6 +46,31 @@ pub struct Plate {
     /// The name alone in this colour with a dark edge, no card, number or
     /// anything else: a resource's name (`nameplates.set`).
     pub plain: Option<[u8; 3]>,
+    /// A plain name's face, size and place; the usual ones by default.
+    pub lettering: Lettering,
+}
+
+/// How a plain name ([`Plate::plain`]) is lettered and where it sits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Lettering {
+    pub face: Face,
+    /// The letters' size in points at scale 1; 0 for the usual [`NAME`].
+    pub size: u8,
+    /// Points the name is moved down from just above the head; up when
+    /// below 0.
+    pub lower: i16,
+}
+
+/// The face a plain name is drawn in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Face {
+    #[default]
+    Regular,
+    /// The system's bold face ([`BOLD`]), else the regular one.
+    Bold,
+    /// The system's narrow face ([`NARROW`]), else the bold one, else the
+    /// regular one.
+    Narrow,
 }
 
 /// An admin's tag, as the server's chat gives it: "[Admin]" in red.
@@ -133,10 +158,14 @@ struct Look {
     voice: Voice,
     tag: Option<Tag>,
     plain: Option<[u8; 3]>,
+    /// A plain name's face and size (its place is no part of the picture).
+    face: Face,
+    size: u8,
 }
 
 impl Look {
     fn of(p: &Plate) -> Self {
+        let plain = p.plain.is_some();
         Self {
             name: p.name.clone(),
             id: p.id,
@@ -144,6 +173,22 @@ impl Look {
             voice: p.voice,
             tag: p.tag.clone(),
             plain: p.plain,
+            face: if plain { p.lettering.face } else { Face::Regular },
+            size: if plain { p.lettering.size } else { 0 },
+        }
+    }
+    /// A plain name's letters at scale `s`, in the faces the system has.
+    fn plain_font(&self, s: f32, bold: bool, narrow: bool) -> FontId {
+        let size = s * if self.size == 0 {
+            NAME
+        } else {
+            f32::from(self.size)
+        };
+        let family = |name: &str| FontId::new(size, egui::FontFamily::Name(name.into()));
+        match self.face {
+            Face::Narrow if narrow => family(NARROW),
+            Face::Narrow | Face::Bold if bold => family(BOLD),
+            _ => FontId::proportional(size),
         }
     }
     fn scale(&self) -> f32 {
@@ -269,8 +314,17 @@ fn layout(
                 screen.left() + p.x * screen.width(),
                 screen.top() + p.y * screen.height(),
             );
-            // Just above the head, kept on the screen.
-            let card = Rect::from_min_size(at - vec2(size.x / 2.0, size.y + 4.0 * s), size);
+            // Just above the head (a plain name as far lower as it asks),
+            // kept on the screen.
+            let lower = if p.plain.is_some() {
+                f32::from(p.lettering.lower)
+            } else {
+                0.0
+            };
+            let card = Rect::from_min_size(
+                at - vec2(size.x / 2.0, size.y + 4.0 * s - lower),
+                size,
+            );
             let margin = 8.0;
             let shift = (screen.left() + margin - card.left()).max(0.0)
                 - (card.right() - (screen.right() - margin)).max(0.0);
@@ -301,6 +355,7 @@ fn plain_shapes(
     look: &Look,
     size: egui::Vec2,
     [r, g, b]: [u8; 3],
+    font: FontId,
     mut text: impl FnMut(String, FontId, Color32) -> Arc<Galley>,
 ) -> Vec<Shape> {
     let s = look.scale();
@@ -321,7 +376,7 @@ fn plain_shapes(
         .into_iter()
         .chain([(egui::Vec2::ZERO, Color32::from_rgb(r, g, b))])
     {
-        let galley = text(look.name.clone(), FontId::proportional(NAME * s), colour);
+        let galley = text(look.name.clone(), font.clone(), colour);
         let at = egui::Align2::CENTER_CENTER.anchor_size(middle + by, galley.size());
         out.push(Shape::galley(at.min, galley, colour));
     }
@@ -637,12 +692,14 @@ pub struct Pictures {
     white: bool,
     /// A bold face was found for bold tags ([`BOLD`]).
     bold: bool,
+    /// A narrow face was found for plain names that ask for one ([`NARROW`]).
+    narrow: bool,
 }
 
 impl Default for Pictures {
     fn default() -> Self {
         let egui = egui::Context::default();
-        let bold = load_bold(&egui);
+        let (bold, narrow) = load_faces(&egui);
         Self {
             egui,
             kept: HashMap::new(),
@@ -651,39 +708,50 @@ impl Default for Pictures {
             textures: TexturesDelta::default(),
             white: false,
             bold,
+            narrow,
         }
     }
 }
 
-/// The font family of bold tags.
+/// The font family of bold tags, and of plain names that ask for it.
 const BOLD: &str = "plate-bold";
+/// The font family of plain names that ask for a narrow face.
+const NARROW: &str = "plate-narrow";
 
-/// Gives `context` a bold face from the system's fonts, Segoe UI's or else
-/// Arial's, as [`BOLD`], with egui's own after it for letters it lacks.
-/// Without one a bold tag is drawn plain: drawn twice a point apart, its
-/// letters smeared on a far, small plate.
-fn load_bold(context: &egui::Context) -> bool {
+/// Gives `context` the system's faces plates use, each with egui's own
+/// after it for letters it lacks: a bold one, Segoe UI's or else Arial's, as
+/// [`BOLD`], and a narrow one, Arial Narrow's (bold, else plain) or else
+/// Bahnschrift, as [`NARROW`]. Whether each was found. Without the bold one
+/// a bold tag is drawn plain: drawn twice a point apart, its letters smeared
+/// on a far, small plate.
+fn load_faces(context: &egui::Context) -> (bool, bool) {
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
     let fonts = std::path::Path::new(&windows).join("Fonts");
-    let Some(bytes) = ["segoeuib.ttf", "arialbd.ttf"]
-        .iter()
-        .find_map(|file| std::fs::read(fonts.join(file)).ok())
-    else {
-        return false;
+    let read = |files: &[&str]| {
+        files
+            .iter()
+            .find_map(|file| std::fs::read(fonts.join(file)).ok())
     };
     let mut defs = egui::FontDefinitions::default();
-    defs.font_data
-        .insert(BOLD.into(), Arc::new(egui::FontData::from_owned(bytes)));
-    let mut family = vec![BOLD.to_owned()];
-    family.extend(
-        defs.families[&egui::FontFamily::Proportional]
-            .iter()
-            .cloned(),
-    );
-    defs.families
-        .insert(egui::FontFamily::Name(BOLD.into()), family);
-    context.set_fonts(defs);
-    true
+    let regular = defs.families[&egui::FontFamily::Proportional].clone();
+    let mut add = |name: &str, bytes: Option<Vec<u8>>| {
+        let Some(bytes) = bytes else {
+            return false;
+        };
+        defs.font_data
+            .insert(name.into(), Arc::new(egui::FontData::from_owned(bytes)));
+        let mut family = vec![name.to_owned()];
+        family.extend(regular.iter().cloned());
+        defs.families
+            .insert(egui::FontFamily::Name(name.into()), family);
+        true
+    };
+    let bold = add(BOLD, read(&["segoeuib.ttf", "arialbd.ttf"][..]));
+    let narrow = add(NARROW, read(&["ARIALNB.TTF", "ARIALN.TTF", "bahnschrift.ttf"][..]));
+    if bold || narrow {
+        context.set_fonts(defs);
+    }
+    (bold, narrow)
 }
 
 impl Pictures {
@@ -787,7 +855,7 @@ impl Pictures {
             return;
         }
         let pixels_per_point = self.pixels_per_point;
-        let bold = self.bold;
+        let (bold, narrow) = (self.bold, self.narrow);
         self.egui.set_pixels_per_point(pixels_per_point);
         let mut laid = Vec::new();
         // Its letters are laid out in a frame of its own, then drawn here
@@ -810,12 +878,13 @@ impl Pictures {
                 let tag = look.tag.as_ref().map_or(0.0, |t| {
                     width(layout(t.text.clone(), tag_font.clone(), Color32::WHITE)) + TAG_GAP * s
                 });
-                let letters = layout(
-                    look.name.clone(),
-                    FontId::proportional(NAME * s),
-                    Color32::WHITE,
-                )
-                .size();
+                // A plain name in the face and size it asks for.
+                let name_font = if look.plain.is_some() {
+                    look.plain_font(s, bold, narrow)
+                } else {
+                    FontId::proportional(NAME * s)
+                };
+                let letters = layout(look.name.clone(), name_font.clone(), Color32::WHITE).size();
                 let name = letters.x;
                 let number = width(layout(
                     look.badge(),
@@ -824,7 +893,7 @@ impl Pictures {
                 ));
                 let (card, shapes) = if let Some(color) = look.plain {
                     let card = letters + egui::Vec2::splat(2.0 * EDGE * s);
-                    (card, plain_shapes(look, card, color, layout))
+                    (card, plain_shapes(look, card, color, name_font, layout))
                 } else {
                     let (card, badge) = measure(s, tag + name, number, look.voice != Voice::Quiet);
                     let shapes = shapes(look, card, tag, name, badge, tag_font, layout);
@@ -897,6 +966,7 @@ mod tests {
             voice: Voice::Quiet,
             tag: None,
             plain: None,
+            lettering: Lettering::default(),
         }
     }
 
@@ -1206,6 +1276,57 @@ mod tests {
         };
         let (_, textures) = drawn(&mut pictures, &[green], 1.0);
         assert_eq!(textures.set.len(), 1);
+    }
+
+    #[test]
+    fn a_plain_name_takes_its_size_and_face_and_sits_lower_when_asked() {
+        let mut pictures = Pictures::default();
+        let usual = Plate {
+            plain: Some([255, 255, 255]),
+            ..plate(0.3, 0.5, "Ann Doe", 7, 1.0)
+        };
+        let big = Plate {
+            x: 0.7,
+            lettering: Lettering {
+                size: 30,
+                ..Lettering::default()
+            },
+            ..usual.clone()
+        };
+        drawn(&mut pictures, &[usual.clone(), big.clone()], 1.0);
+        let card = |p: &Plate| pictures.kept[&Look::of(p)].card;
+        assert!(card(&big).y > card(&usual).y * 1.6, "{:?} {:?}", card(&big), card(&usual));
+        // Each face is a picture of its own, in a face the system has.
+        for face in [Face::Bold, Face::Narrow] {
+            let other = Plate {
+                lettering: Lettering {
+                    face,
+                    ..Lettering::default()
+                },
+                ..usual.clone()
+            };
+            let (_, textures) = drawn(&mut pictures, &[other], 1.0);
+            assert_eq!(textures.set.len(), 1, "{face:?}");
+        }
+        // Lower is a place, not a picture: the same one, further down.
+        let size = |_: &Plate| vec2(80.0, 20.0);
+        let lower = Plate {
+            lettering: Lettering {
+                lower: 30,
+                ..Lettering::default()
+            },
+            ..usual.clone()
+        };
+        assert_eq!(Look::of(&lower), Look::of(&usual));
+        let up = layout(SCREEN, std::slice::from_ref(&usual), 1.0, size)[0].unwrap();
+        let down = layout(SCREEN, std::slice::from_ref(&lower), 1.0, size)[0].unwrap();
+        assert_eq!(down.top() - up.top(), 30.0);
+        // A card plate ignores it all.
+        let card_plate = Plate {
+            plain: None,
+            ..lower.clone()
+        };
+        assert_eq!(Look::of(&card_plate), Look::of(&plate(0.3, 0.5, "Ann Doe", 7, 1.0)));
     }
 
     #[test]
