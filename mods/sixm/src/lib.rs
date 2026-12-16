@@ -177,6 +177,7 @@ mod armour_probe;
 mod weapon_api;
 mod scene_objects;
 mod camera_kick;
+mod text_labels;
 mod switch_fx;
 mod game_notice;
 mod unload_release;
@@ -426,6 +427,7 @@ fn main(m: Mod, provider: *const ()) {
         low_fps::part(frame, "voice", || net::with_client_or_none(|c| voice::tick(&ticker, c)));
         // Once a frame of the game's, from what the network's tick picked.
         timed(&ticker, "nameplates", || nameplates::draw(&ticker));
+        timed(&ticker, "text3d", || text_labels::draw(&ticker));
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
@@ -471,6 +473,7 @@ fn main(m: Mod, provider: *const ()) {
         armour_probe::stop();
         weapon_api::stop();
         scene_objects::stop(&unloader);
+        text_labels::stop();
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);

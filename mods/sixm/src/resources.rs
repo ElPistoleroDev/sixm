@@ -765,6 +765,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::screen_fx::release(name);
     crate::world_props::release(name);
     crate::scene_objects::release(name);
+    crate::text_labels::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -783,6 +784,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::screen_fx::release(name);
     crate::world_props::release(name);
     crate::scene_objects::release(name);
+    crate::text_labels::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -2746,6 +2748,16 @@ impl Runtime {
         vm.function("props", "show", move |_, (x, y, z, radius, model): (f32, f32, f32, f32, String)| {
             let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
             Ok(crate::world_props::show(&mm, &owner, at, radius, model))
+        })?;
+        // Words standing at places in the world.
+        let owner = b.name.clone();
+        vm.function("text3d", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::text_labels::parse(&t)?,
+                None => Vec::new(),
+            };
+            crate::text_labels::set(&owner, want);
+            Ok(true)
         })?;
         // Objects and people this resource places, made by each game for itself.
         let owner = b.name.clone();
