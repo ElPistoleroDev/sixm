@@ -687,8 +687,13 @@ impl RaceMarks {
     }
 
     pub(crate) fn report(&self, m: &Mod) -> String {
+        self.report_as(m, "Race marks")
+    }
+
+    /// As [`Self::report`], under another name (`map.marks` keeps its own).
+    pub(crate) fn report_as(&self, m: &Mod, what: &str) -> String {
         format!(
-            "Race marks: natives {} | live {} | create failed {} | beams on the ground {}{}",
+            "{what}: natives {} | live {} | create failed {} | beams on the ground {}{}",
             if supported(m) { "ready" } else { "missing" },
             self.live.iter().flatten().count(),
             self.add_failed,

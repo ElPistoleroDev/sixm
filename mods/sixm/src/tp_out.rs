@@ -176,6 +176,18 @@ fn spot(seat: Option<Vector3>, car: Vector3, height: f32) -> Vector3 {
     Vector3::new(from.x, from.y, car.z - height + 1.)
 }
 
+/// Our player is seen again once out: hiding the removed car must not take
+/// them with it. Logged when they were hidden, so a report says so.
+pub(crate) fn shown(m: &Mod, me: Guid) {
+    let hidden = m
+        .call(n::IS_ENTITY_VISIBLE, &Args::new().guid(me))
+        .is_some_and(|r| !r.bool());
+    if hidden {
+        m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(me).bool(true).bool(false));
+        m.log("car out: our character was hidden after leaving the car; shown again");
+    }
+}
+
 fn step(m: &Mod, mut o: Out, now: Instant) -> Option<Out> {
     if game::player_ped(m) != Some(o.me) {
         return None;
@@ -189,7 +201,12 @@ fn step(m: &Mod, mut o: Out, now: Instant) -> Option<Out> {
                 .is_some_and(|v| v.id == Some(o.player) && !v.objects.contains_key(&o.id));
         match asked(inside, ours, removed, now >= until) {
             Next::Wait => return Some(o),
-            Next::Drop => return None,
+            Next::Drop => {
+                if inside == Some(true) && ours {
+                    m.log(&format!("car out: car {} was not removed by the server within 10 s; the ask is dropped", o.id));
+                }
+                return None;
+            }
             Next::Leave => {
                 o.stage = Stage::Leaving {
                     since: now,
@@ -204,11 +221,15 @@ fn step(m: &Mod, mut o: Out, now: Instant) -> Option<Out> {
         Stage::Landing { since, spot } => {
             let age = now.saturating_duration_since(since);
             if inside != Some(false) || age >= CARRIED {
+                shown(m, o.me);
                 return None;
             }
             let at = game::coords(m, o.me)?;
             match footing(spot, at, altitude(m, o.me)) {
-                Footing::Firm if age >= STOOD => return None,
+                Footing::Firm if age >= STOOD => {
+                    shown(m, o.me);
+                    return None;
+                }
                 Footing::Falling => {
                     m.log("car out: the ground did not carry us; set down again");
                     let _ = place(m, o.me, spot);
@@ -233,6 +254,7 @@ fn leave(
         // Out without our doing: they stand where the game put them.
         let to = to?;
         let placed = place(m, o.me, to);
+        shown(m, o.me);
         m.log(&format!(
             "car out: out of car {} after {} ms, set down {placed}",
             o.id,
