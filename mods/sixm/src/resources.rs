@@ -1474,6 +1474,9 @@ fn key(name: &str) -> Option<u32> {
         "comma" => 0xBC,
         "period" => 0xBE,
         "numpadmultiply" => 0x6A,
+        "mouseleft" => 0x01,
+        "mouseright" => 0x02,
+        "mousemiddle" => 0x04,
         "numpadadd" => 0x6B,
         "numpadsubtract" => 0x6D,
         "numpaddecimal" => 0x6E,
@@ -2668,10 +2671,19 @@ impl Runtime {
                 || crate::nui::captures_game_input())
         })?;
         let (busy, turned, under) = (others_typing.clone(), wheel, covered.clone());
+        // The host follows no mouse buttons: their presses are this
+        // resource's own edges, from one call to the next.
+        let mouse_was = std::cell::Cell::new(0u8);
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
-                && (mm.key_pressed(vk) || turned(&k)))
+            let open = !console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under();
+            if vk < 0x08 {
+                let (now, bit) = (crate::keys::down(&mm, vk), 1u8 << vk);
+                let was = mouse_was.get() & bit != 0;
+                mouse_was.set(if now { mouse_was.get() | bit } else { mouse_was.get() & !bit });
+                return Ok(open && now && !was);
+            }
+            Ok(open && (mm.key_pressed(vk) || turned(&k)))
         })?;
         let (mm, busy, under) = (m.clone(), others_typing, covered);
         vm.function("input", "down", move |_, k: String| {
@@ -2681,7 +2693,7 @@ impl Runtime {
                 && !crate::nui::captures_game_input()
                 && !busy()
                 && !under()
-                && mm.key_down(vk))
+                && crate::keys::down(&mm, vk))
         })?;
 
         let shared = self.shared.clone();
@@ -2822,6 +2834,16 @@ impl Runtime {
             crate::world_marks::set(&owner, want);
             Ok(true)
         })?;
+        // Straight lines between places in the world.
+        let owner = b.name.clone();
+        vm.function("lines3d", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::world_marks::parse_lines(&t)?,
+                None => Vec::new(),
+            };
+            crate::world_marks::set_lines(&owner, want);
+            Ok(true)
+        })?;
         let owner = b.name.clone();
         vm.function("hint", "set", move |_, text: Option<String>| Ok(crate::world_marks::hint(&owner, text.as_deref()).is_some()))?;
         // Objects and people this resource places, made by each game for itself.
@@ -2886,6 +2908,12 @@ impl Runtime {
             }
             let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
             Ok(crate::weapon_api::set_ammo(&mm, ped, w, amount as i32))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "select", move |_, name: String| {
+            let w = crate::weapon_api::parse_hand(&name).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            Ok(crate::weapon_api::select(&mm, ped, w))
         })?;
         let mm = m.clone();
         vm.function("weapon", "remove", move |_, hex: String| {
@@ -3023,6 +3051,8 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     vm.function("car", "flip", act("flip"))?;
     car_door_functions(vm, shared, m)?;
     car_out_function(vm, shared, m)?;
+    car_enter_function(vm, shared, m)?;
+    world_aim_function(vm, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
         let Some((body, parts)) = crate::damage::tools::health(&m) else {
@@ -3081,6 +3111,45 @@ fn car_out_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<()
             Ok(()) => (true, None),
             Err(why) => (false, Some(why)),
         })
+    })
+}
+
+/// `car.enter(car, seat?)`: our player put straight into a seat of that
+/// shared car (the driver's when left out; see `car_enter`). True, or false
+/// and why. Nothing is kept.
+fn car_enter_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, m) = (shared.clone(), m.clone());
+    vm.function("car", "enter", move |_, (obj, seat): (Value, Option<i64>)| {
+        let Ok(Some(id)) = crate::car_doors::obj_id(&obj) else {
+            return Err(mlua::Error::runtime("car.enter: car is a shared car's id"));
+        };
+        let seat = crate::car_enter::parse_seat(seat).map_err(mlua::Error::runtime)?;
+        let view = sh.borrow();
+        Ok(match crate::car_enter::enter(&m, view.view.as_ref(), id, seat) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.why())),
+        })
+    })
+}
+
+/// `world.aim([reach])`: the vehicle or ped in the middle of the screen (see
+/// `aim`), or nil. Read on each call; nothing is kept.
+fn world_aim_function(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let m = m.clone();
+    vm.function("world", "aim", move |lua, reach: Option<f64>| {
+        let reach = crate::aim::parse_reach(reach).map_err(mlua::Error::runtime)?;
+        let Some(hit) = crate::aim::aim(&m, reach) else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        t.set("x", hit.at.x)?;
+        t.set("y", hit.at.y)?;
+        t.set("z", hit.at.z)?;
+        t.set("kind", if hit.vehicle { "vehicle" } else { "ped" })?;
+        t.set("model", hit.model.map(|h| format!("{h:016x}")))?;
+        t.set("car", hit.object)?;
+        t.set("player", hit.player)?;
+        Ok(Some(t))
     })
 }
 
