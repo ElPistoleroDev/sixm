@@ -65,6 +65,7 @@ mod net;
 mod arrival;
 mod npcs;
 mod map_visibility;
+mod map_blips;
 mod map_icons;
 mod live_pause;
 mod location;
