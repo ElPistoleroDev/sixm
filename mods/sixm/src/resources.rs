@@ -654,6 +654,12 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// A weapon hash as `weapon.current` gives it: lower-case hex, no prefix, the
+/// form the weapons resource names them in. 0 is none known: nil.
+fn weapon_hex(hash: u64) -> Option<String> {
+    (hash != 0).then(|| format!("{hash:08x}"))
+}
+
 /// `input.hide_pad`'s button names: GameInput's gamepad bits (v0). Menu and
 /// view are left out: the game's own pause menu stays reachable.
 fn pad_button(name: &str) -> Option<u32> {
@@ -675,10 +681,12 @@ fn pad_button(name: &str) -> Option<u32> {
 }
 
 /// A resource's scripts end: `resource_stopping` runs first, then the clip
-/// they played on our ped goes, so nothing asked for while stopping is left.
+/// they played on our ped and what they held of our car go, so nothing asked
+/// for while stopping is left.
 fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     let errors = vm.fire("resource_stopping", &[]);
     crate::anim::release(name);
+    crate::car_lights::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
     crate::game_text::release(name);
@@ -690,6 +698,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     // input claims and map marks
     shared.borrow_mut().release_failed_start(name);
     crate::anim::release(name);
+    crate::car_lights::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
     crate::game_text::release(name);
@@ -2534,7 +2543,13 @@ impl Runtime {
             }
         })?;
         skin_api(m, vm)?;
+        // What this player holds. Read from the game each call; nothing is kept.
+        let mm = m.clone();
+        vm.function("weapon", "current", move |_, ()| {
+            Ok(game::player_ped(&mm).and_then(|ped| weapon_hex(crate::world::weapon(&mm, ped))))
+        })?;
         anim_api(vm)?;
+        car_api(vm, m)?;
         phone_api(vm)?;
         text_api(vm)?;
         let mm = m.clone();
@@ -2630,6 +2645,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     };
     vm.function("car", "repair", act("fix"))?;
     vm.function("car", "flip", act("flip"))?;
+    car_door_functions(vm, shared, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
         let Some((body, parts)) = crate::damage::tools::health(&m) else {
@@ -2681,6 +2697,37 @@ fn preset_key(text: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(digits, 16).ok().filter(|&key| key != 0)
+}
+
+/// `car.door([car,] door, open)` and `car.doors([car])`: a door of a car whose
+/// state our game sends, and which doors are open (see `car_doors`). The
+/// first answers true, or false and why. Nothing is held, and a call for a
+/// door that is as asked costs the game nothing, so every frame is safe.
+fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, mm) = (shared.clone(), m.clone());
+    vm.function("car", "door", move |_, (a, b, c): (Value, Value, Value)| {
+        let (obj, door, open) =
+            crate::car_doors::parse_door(&a, &b, &c).map_err(mlua::Error::runtime)?;
+        let (view, now) = (sh.borrow(), std::time::Instant::now());
+        let done = crate::car_doors::set(&mm, view.view.as_ref(), obj, door, open, now);
+        Ok(match done {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.why())),
+        })
+    })?;
+    let (sh, mm) = (shared.clone(), m.clone());
+    vm.function("car", "doors", move |lua, obj: Value| {
+        let obj = crate::car_doors::obj_id(&obj).map_err(mlua::Error::runtime)?;
+        let view = sh.borrow();
+        let Some(open) = crate::car_doors::read(&mm, view.view.as_ref(), obj) else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        for (i, name) in crate::car_doors::names(open).into_iter().enumerate() {
+            t.set(i + 1, name)?;
+        }
+        Ok(Some(t))
+    })
 }
 
 /// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
@@ -2760,6 +2807,99 @@ fn anim_how(t: &Table) -> mlua::Result<crate::anim::How> {
         prop,
     })
 }
+
+/// `car.lights(opts)`, `car.lights()` and `car.engine(on)`: the lights, the
+/// emergency light pattern and the engine of the car our player drives.
+/// `opts` takes `headlights` (true or false), `indicators` ("off", "left",
+/// "right" or "hazard") and `siren` (the pattern, 0 to 5: the lights only,
+/// the sound is the driver's own siren button). A part left out is not this
+/// resource's, and `car.lights({})` lets go of all of them. True when held,
+/// false when we do not drive a car or a race has it. A resource's hold goes
+/// when it stops, and when we leave the driver's seat. `car.lights()` reads
+/// the car's lights, or nil. Both are cheap to call every frame.
+fn car_api(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let (mm, owner) = (m.clone(), vm.name().to_owned());
+    vm.function("car", "lights", move |lua, opts: Option<Table>| {
+        let Some(opts) = opts else {
+            let Some(now) = crate::car_lights::read(&mm) else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            if let Some(on) = now.headlights {
+                t.set("headlights", on)?;
+            }
+            if let Some(mode) = now.indicators {
+                t.set("indicators", indicator_name(mode))?;
+            }
+            if let Some(high) = now.high_beams { t.set("high_beams", high)?; }
+            if let Some(level) = now.siren {
+                t.set("siren", level)?;
+            }
+            return Ok(Value::Table(t));
+        };
+        let want = car_lights_from(&opts).map_err(mlua::Error::runtime)?;
+        Ok(Value::Boolean(crate::car_lights::ask_lights(
+            &mm, &owner, want,
+        )))
+    })?;
+    let (mm, owner) = (m.clone(), vm.name().to_owned());
+    // A real boolean holds the engine; nil releases it without starting.
+    vm.function("car", "engine", move |_, on: Value| {
+        let on = match on {
+            Value::Nil => None,
+            Value::Boolean(on) => Some(on),
+            _ => return Err(mlua::Error::runtime("car.engine: true, false, or nil to release")),
+        };
+        Ok(crate::car_lights::ask_engine(&mm, &owner, on))
+    })
+}
+
+fn indicator_name(mode: crate::vehicle_lights::IndicatorMode) -> &'static str {
+    use crate::vehicle_lights::IndicatorMode;
+    match mode {
+        IndicatorMode::Off => "off",
+        IndicatorMode::Left => "left",
+        IndicatorMode::Right => "right",
+        IndicatorMode::Hazard => "hazard",
+    }
+}
+
+/// `car.lights`'s options. Anything else is a mistake, not a guess.
+fn car_lights_from(t: &Table) -> Result<crate::car_lights::Lights, String> {
+    use crate::vehicle_lights::IndicatorMode;
+    let mut lights = crate::car_lights::Lights::default();
+    for pair in t.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|e| e.to_string())?;
+        let Value::String(key) = key else {
+            return Err("car.lights: options are headlights, high_beams, indicators and siren".into());
+        };
+        match (&*key.to_str().map_err(|e| e.to_string())?, value) {
+            ("headlights", Value::Boolean(on)) => lights.headlights = Some(on),
+            ("headlights", _) => return Err("car.lights: headlights is true or false".into()),
+            ("high_beams", Value::Boolean(on)) => lights.high_beams = Some(on),
+            ("high_beams", _) => return Err("car.lights: high_beams is true or false".into()),
+            ("indicators", Value::String(s)) => {
+                lights.indicators = Some(match &*s.to_str().map_err(|e| e.to_string())? {
+                    "off" => IndicatorMode::Off,
+                    "left" => IndicatorMode::Left,
+                    "right" => IndicatorMode::Right,
+                    "hazard" => IndicatorMode::Hazard,
+                    _ => return Err(INDICATORS.into()),
+                });
+            }
+            ("indicators", _) => return Err(INDICATORS.into()),
+            ("siren", Value::Integer(n)) if (0..=5).contains(&n) => lights.siren = Some(n as u8),
+            ("siren", Value::Number(n)) if n.fract() == 0. && (0. ..=5.).contains(&n) => {
+                lights.siren = Some(n as u8);
+            }
+            ("siren", _) => return Err("car.lights: siren is a whole number from 0 to 5".into()),
+            _ => return Err("car.lights: options are headlights, high_beams, indicators and siren".into()),
+        }
+    }
+    Ok(lights)
+}
+
+const INDICATORS: &str = "car.lights: indicators is \"off\", \"left\", \"right\" or \"hazard\"";
 
 /// `phone.available()`, `phone.take(app, on)` and `phone.events()`: the
 /// game's own phone. A resource takes a stock app (its tile id as 8 hex
@@ -2959,6 +3099,9 @@ fn text_api(vm: &Vm) -> Result<(), String> {
 mod car_tests;
 
 #[cfg(test)]
+mod door_tests;
+
+#[cfg(test)]
 mod input_tests {
     #[test]
     fn the_games_menu_counts_no_key_another_resource_holds() {
@@ -3038,7 +3181,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, map_location, map_marks, point, run_started,
+        health_amount, input_claims, map_location, map_marks, point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3135,7 +3278,7 @@ mod input_tests {
         let vm = Vm::new("taxi", Limits::CLIENT, |_| {}).unwrap();
         let shared = Rc::new(RefCell::new(Shared::default()));
         map_marks(&vm, &shared, true).unwrap();
-        let other = crate::race::mark(5.0, 6.0, 7.0, "after", Some("Stop")).unwrap();
+        let other = crate::race::mark(5.0, 6.0, 7.0, "after", Some("Stop"), None).unwrap();
         shared
             .borrow_mut()
             .map_marks
@@ -3157,6 +3300,13 @@ mod input_tests {
             left.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(),
             ["Stop"]
         );
+    }
+
+    #[test]
+    fn a_weapon_is_given_as_bare_hex_and_zero_is_nothing() {
+        assert_eq!(weapon_hex(0x362c_337e).as_deref(), Some("362c337e"));
+        assert_eq!(weapon_hex(0x0208_ac5f).as_deref(), Some("0208ac5f"), "padded as the weapons resource's names");
+        assert_eq!(weapon_hex(0), None);
     }
 
     #[test]
@@ -3320,6 +3470,104 @@ mod input_tests {
     }
 
     #[test]
+    fn a_car_held_while_stopping_or_before_a_failed_start_goes() {
+        let _serial = crate::car_lights::serial_for_test();
+        // The holds are one list for the whole client: these names are this test's own.
+        let vm = Vm::new("car-test-stopping", Limits::CLIENT, |_| {}).unwrap();
+        // Different parts, so the second cannot displace the first: only the
+        // release in `end_scripts` can take the pattern away.
+        crate::car_lights::hold_for_test("car-test-stopping");
+        crate::car_lights::hold_engine_for_test("car-test-other");
+        assert!(crate::car_lights::holding("car-test-stopping"));
+        assert!(crate::car_lights::holding("car-test-other"));
+        assert!(super::end_scripts(&vm, "car-test-stopping").is_empty());
+        assert!(!crate::car_lights::holding("car-test-stopping"));
+        // Another resource's hold stays.
+        assert!(crate::car_lights::holding("car-test-other"));
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        crate::car_lights::hold_for_test("car-test-failing");
+        assert!(crate::car_lights::holding("car-test-failing"));
+        super::drop_claims(&shared, "car-test-failing");
+        assert!(!crate::car_lights::holding("car-test-failing"));
+        assert!(crate::car_lights::holding("car-test-other"));
+        crate::car_lights::release("car-test-other");
+    }
+
+    #[test]
+    fn a_race_refuses_the_car_calls_while_a_car_is_driven() {
+        use crate::car_lights::{ask_engine, ask_lights, drive_for_test, holding, Lights};
+        let _serial = crate::car_lights::serial_for_test();
+        // Put the race lock and the cached seat back, even if an assert fails.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::race::set_lock(None);
+                drive_for_test(false);
+                crate::car_lights::release("car-race-test");
+            }
+        }
+        let _reset = Reset;
+        let m = larp_mod_api::Mod::new(&bare_host::API, "car-race-test").unwrap();
+        let pattern = Lights { siren: Some(2), ..Lights::default() };
+        // Outside a race the same calls are held, so the refusal below is the race's.
+        drive_for_test(true);
+        assert!(ask_lights(&m, "car-race-test", pattern));
+        assert!(ask_engine(&m, "car-race-test", Some(false)));
+        assert!(holding("car-race-test"));
+        assert!(ask_engine(&m, "car-race-test", None));
+        assert!(holding("car-race-test"), "the separate siren hold stays");
+        crate::car_lights::release("car-race-test");
+        assert!(!holding("car-race-test"));
+        crate::race::set_lock(Some(crate::race::Lock { hour: 12, minute: 0, weather: 0, traffic: true }));
+        drive_for_test(true);
+        assert!(!ask_lights(&m, "car-race-test", pattern));
+        assert!(!ask_engine(&m, "car-race-test", Some(false)));
+        assert!(!holding("car-race-test"));
+    }
+
+    #[test]
+    fn car_calls_refuse_off_the_driver_seat_and_raise_on_bad_options() {
+        let _serial = crate::car_lights::serial_for_test();
+        crate::car_lights::drive_for_test(false);
+        // The bare host reads nothing, so no car is driven: every hold is refused.
+        let m = larp_mod_api::Mod::new(&bare_host::API, "car-api-test").unwrap();
+        let vm = Vm::new("car-test-calls", Limits::CLIENT, |_| {}).unwrap();
+        super::car_api(&vm, &m).unwrap();
+        vm.load("refused", r#"
+            assert(car.lights({siren = 2}) == false)
+            assert(car.lights({headlights = true, indicators = "hazard", siren = 5}) == false)
+            assert(car.lights({siren = 0}) == false)
+            assert(car.engine(false) == false)
+            assert(car.engine(true) == false)
+            assert(car.lights() == nil)
+            -- letting go is never refused
+            assert(car.lights({}) == true)
+            assert(car.engine() == true)
+        "#).unwrap();
+        assert!(!crate::car_lights::holding("car-test-calls"));
+        for bad in [
+            "car.lights({siren = 6})",
+            "car.lights({siren = -1})",
+            "car.lights({siren = 1.5})",
+            "car.lights({siren = 0/0})",
+            "car.lights({siren = '2'})",
+            "car.lights({siren = true})",
+            "car.lights({headlights = 1})",
+            "car.lights({headlights = 'on'})",
+            "car.lights({indicators = 'up'})",
+            "car.lights({indicators = true})",
+            "car.lights({sound = true})",
+            "car.lights({siren_sound = 1})",
+            "car.lights({'left'})",
+            "car.lights('left')",
+            "car.engine('off')",
+            "car.lights({high_beams = 1})",
+        ] {
+            assert!(vm.load("bad", bad).is_err(), "{bad} should raise");
+        }
+    }
+
+    #[test]
     fn a_look_set_by_a_script_goes_when_the_resource_stops() {
         // The player's model is one for the whole client: only this test asks.
         use super::{Running, Runtime};
@@ -3342,6 +3590,32 @@ mod input_tests {
         rt.running.insert("look-life".into(), Running { vm, hash: "same".into() });
         rt.stop(&m, "look-life");
         assert!(!crate::skin::owned_by("look-life"));
+    }
+
+    #[test]
+    fn car_lights_options_read_as_written() {
+        use crate::car_lights::Lights;
+        use crate::vehicle_lights::IndicatorMode;
+        let vm = Vm::new("car-test-parse", Limits::CLIENT, |_| {}).unwrap();
+        let parse = |lua: &str| {
+            let t: mlua::Table = vm.lua().load(lua).eval().unwrap();
+            super::car_lights_from(&t)
+        };
+        assert_eq!(parse("return {}"), Ok(Lights::default()));
+        assert_eq!(
+            parse("return {headlights = false, indicators = 'left', siren = 3}"),
+            Ok(Lights {
+                headlights: Some(false),
+                high_beams: None,
+                indicators: Some(IndicatorMode::Left),
+                siren: Some(3)
+            })
+        );
+        assert_eq!(parse("return {siren = 5.0}").unwrap().siren, Some(5));
+        assert_eq!(parse("return {siren = 0}").unwrap().siren, Some(0));
+        for (name, mode) in [("off", IndicatorMode::Off), ("right", IndicatorMode::Right), ("hazard", IndicatorMode::Hazard)] {
+            assert_eq!(parse(&format!("return {{indicators = '{name}'}}")).unwrap().indicators, Some(mode));
+        }
     }
 
     #[test]

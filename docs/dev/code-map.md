@@ -110,6 +110,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 ## mods/sixm/src
 
 - `lib.rs`: Lifecycle, tick dispatch and commands.
+- `ambient_off.rs`: The game's own people taken away while `ambient` is off.
 - `anim.rs`: Animation clip synchronisation.
 - `carinput.rs`: Vehicle control input.
 - `combat.rs`: Combat and shared world events.
