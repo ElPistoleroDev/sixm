@@ -3035,6 +3035,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     car_door_functions(vm, shared, m)?;
     car_out_function(vm, shared, m)?;
     car_enter_function(vm, shared, m)?;
+    car_paint_function(vm, shared, m)?;
     world_aim_function(vm, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
@@ -3111,6 +3112,41 @@ fn car_enter_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
         Ok(match crate::car_enter::enter(&m, view.view.as_ref(), id, seat) {
             Ok(()) => (true, None),
             Err(why) => (false, Some(why.why())),
+        })
+    })
+}
+
+/// `car.paint(car, {primary=, secondary=, tertiary=, trim=})`: fits catalog
+/// paint items to a stopped, empty shared car our game holds (see
+/// `car_paint`). True and how many items were sent, or false and why.
+fn car_paint_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, m) = (shared.clone(), m.clone());
+    vm.function("car", "paint", move |lua, (obj, items): (Value, Table)| {
+        let Ok(Some(id)) = crate::car_doors::obj_id(&obj) else {
+            return Err(mlua::Error::runtime("car.paint: car is a shared car's id"));
+        };
+        let mut wants = Vec::new();
+        for pair in items.pairs::<String, Value>() {
+            let (name, value) = pair?;
+            let slot = crate::car_paint::slot_named(&name).ok_or_else(|| {
+                mlua::Error::runtime("car.paint: slots are primary, secondary, tertiary and trim")
+            })?;
+            let item = match &value {
+                Value::String(s) => crate::car_paint::parse_item(Some(&*s.to_str()?), None),
+                Value::Integer(i) => crate::car_paint::parse_item(None, Some(*i as f64)),
+                Value::Number(f) => crate::car_paint::parse_item(None, Some(*f)),
+                _ => None,
+            }
+            .ok_or_else(|| mlua::Error::runtime("car.paint: an item is a number or 1-8 hex digits"))?;
+            wants.push((slot, item));
+        }
+        if wants.is_empty() {
+            return Err(mlua::Error::runtime("car.paint: give at least one slot"));
+        }
+        let view = sh.borrow();
+        Ok(match crate::car_paint::paint(&m, view.view.as_ref(), id, &wants) {
+            Ok(sent) => (true, Value::Integer(sent as _)),
+            Err(why) => (false, Value::String(lua.create_string(why.why())?)),
         })
     })
 }
