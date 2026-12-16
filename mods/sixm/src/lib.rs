@@ -156,6 +156,7 @@ mod world;
 mod nameplates;
 mod chat_ids;
 mod playerblips;
+mod ambient_off;
 mod race;
 mod race_organizers;
 mod list_menu;

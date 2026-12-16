@@ -980,7 +980,7 @@ impl RaceCar {
         let ambient = view.and_then(|v| v.world_now()).map(|w| w.ambient);
         let free_roam = !crate::story::active(m) && crate::world::screen_faded_in(m);
         if sweeps(lock.map(|l| l.traffic), ambient, free_roam) {
-            self.sweep_traffic(m);
+            self.sweep_traffic(m, ambient == Some(false));
         }
         if self.car.is_none() && self.ghosted.is_empty() && !self.ghost && self.held.is_none() {
             return;
@@ -1094,8 +1094,9 @@ impl RaceCar {
     /// Clears the game's own vehicles (traffic, planes, parked cars) around
     /// the player: a race's world has none, nor has a server's with
     /// `ambient = false`. The last car the player drove stays. Taken away the way sixm retires
-    /// its copies (hidden and frozen now, deleted a few at a time).
-    fn sweep_traffic(&mut self, m: &Mod) {
+    /// its copies (hidden and frozen now, deleted a few at a time). With
+    /// `riders` (the server's ambient is off) the game's own people in them go too.
+    fn sweep_traffic(&mut self, m: &Mod, riders: bool) {
         let now = Instant::now();
         if self.swept_at.is_some_and(|t| now.saturating_duration_since(t) < SWEEP_EVERY) {
             return;
@@ -1123,6 +1124,9 @@ impl RaceCar {
             let population = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
             if !games_own(population) {
                 continue;
+            }
+            if riders {
+                crate::ambient_off::clear_riders(m, g, me);
             }
             crate::puppets::retire_car(m, g);
             cleared.push(format!("{:x}/{}", crate::world::model_of(m, g).unwrap_or(0), population.unwrap_or(-1)));
