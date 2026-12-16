@@ -1375,6 +1375,12 @@ impl Handle {
         hub(&self.hub).peers.get(&id).map(|p| p.weapon).filter(|w| *w != 0)
     }
 
+    /// Which way player `id` faces (degrees, the ped's or, in one, its
+    /// vehicle's), as their last state said. None before their first state.
+    pub fn heading(&self, id: u32) -> Option<f32> {
+        hub(&self.hub).peers.get(&id).filter(|p| p.pos.is_some()).map(|p| p.heading).filter(|h| h.is_finite())
+    }
+
     /// What player `id` wears, as their game last said (outfit items and,
     /// where their game sends them, the model and variants), and the model
     /// of their last state (0 when none yet). None when there is no such

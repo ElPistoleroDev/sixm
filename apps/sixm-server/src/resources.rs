@@ -963,6 +963,7 @@ impl Host {
             let list: Vec<Json> = h.players().iter().map(|p| {
                 let mut j = player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id), h.fluxer(p.id), h.seat(p.id));
                 with_weapon(&mut j, h.weapon(p.id));
+                with_heading(&mut j, h.heading(p.id));
                 j
             }).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
@@ -999,6 +1000,7 @@ impl Host {
             Some((p, pos)) => {
                 let mut j = player_json(&p, pos, h.zone(id), h.fluxer(id), h.seat(id));
                 with_weapon(&mut j, h.weapon(id));
+                with_heading(&mut j, h.heading(id));
                 sixm_script::to_lua(lua, &j)
             }
             None => Ok(Value::Nil),
@@ -1211,6 +1213,16 @@ fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer:
 fn with_weapon(player: &mut Json, weapon: Option<u64>) {
     if let Some(w) = weapon {
         player["weapon"] = Json::String(format!("{w:08x}"));
+    }
+}
+
+/// `heading`: degrees (0 north, counter-clockwise) the player's last state
+/// said they face; their car's while in one. Only `player` and `players`.
+fn with_heading(player: &mut Json, heading: Option<f32>) {
+    if let Some(h) = heading
+        && player.get("pos").is_some()
+    {
+        player["heading"] = serde_json::json!(h.rem_euclid(360.0));
     }
 }
 
