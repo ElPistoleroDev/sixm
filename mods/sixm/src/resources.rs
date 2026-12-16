@@ -2817,6 +2817,16 @@ impl Runtime {
             crate::world_marks::set(&owner, want);
             Ok(true)
         })?;
+        // Straight lines between places in the world.
+        let owner = b.name.clone();
+        vm.function("lines3d", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::world_marks::parse_lines(&t)?,
+                None => Vec::new(),
+            };
+            crate::world_marks::set_lines(&owner, want);
+            Ok(true)
+        })?;
         let owner = b.name.clone();
         vm.function("hint", "set", move |_, text: Option<String>| Ok(crate::world_marks::hint(&owner, text.as_deref()).is_some()))?;
         // Objects and people this resource places, made by each game for itself.
@@ -2881,6 +2891,12 @@ impl Runtime {
             }
             let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
             Ok(crate::weapon_api::set_ammo(&mm, ped, w, amount as i32))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "select", move |_, name: String| {
+            let w = crate::weapon_api::parse_hand(&name).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            Ok(crate::weapon_api::select(&mm, ped, w))
         })?;
         let mm = m.clone();
         vm.function("weapon", "remove", move |_, hex: String| {

@@ -741,6 +741,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "armourprobe" => armour_probe::command(m, &w.collect::<Vec<_>>()),
         "rayprobe" => aim::command(m, &w.collect::<Vec<_>>()),
         "weaponprobe" => weapon_api::command(m, &w.collect::<Vec<_>>()),
+        "selectprobe" => weapon_api::select_command(m, &w.collect::<Vec<_>>()),
         "camprobe" => camera_kick::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),
         "fight" => combat::option(w.next(), w.next()),

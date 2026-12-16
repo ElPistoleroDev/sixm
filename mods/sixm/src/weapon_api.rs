@@ -1,5 +1,5 @@
 //! `weapon.give`, `weapon.has`, `weapon.ammo`, `weapon.set_ammo`,
-//! `weapon.remove` and `weapon.remove_all`: a client script gives its own
+//! `weapon.select`, `weapon.remove` and `weapon.remove_all`: a client script gives its own
 //! character weapons and ammo and takes them away, as a server's inventory
 //! decides. Only the player's own character, so nothing here reaches another
 //! player.
@@ -16,6 +16,12 @@
 //! and [`REMOVE_ALL_CANDIDATES`]; until F9 `weaponprobe` has shown which one
 //! works and [`REMOVE`] / [`REMOVE_ALL`] are set to it, the two functions
 //! return false with a reason and call nothing.
+//!
+//! `weapon.select` puts a weapon the character carries in its hand with
+//! `SET_CURRENT_PED_WEAPON` (checked live for a carried weapon, as
+//! [`crate::world::equip`] uses it); bare hands go the same way, as the
+//! character always carries them. Bare hands that way are not checked in the
+//! game yet: F9 `selectprobe` tries it and reads the hand back.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -43,6 +49,47 @@ pub fn parse(hex: &str) -> Result<u32, &'static str> {
         return Err("weapon: not a weapon");
     }
     Ok(w)
+}
+
+/// What to put in hand: a weapon as [`parse`] takes it, or bare hands
+/// (`"unarmed"`, `"fists"` or their hash).
+pub fn parse_hand(name: &str) -> Result<u32, &'static str> {
+    let t = name.trim_start_matches("0x").to_ascii_lowercase();
+    if t == "unarmed" || t == "fists" || u32::from_str_radix(&t, 16).is_ok_and(|w| u64::from(w) == crate::world::UNARMED) {
+        return Ok(crate::world::UNARMED as u32);
+    }
+    parse(name)
+}
+
+/// Puts `weapon` in `ped`'s hand: false when the character doesn't carry it
+/// (nothing is given).
+pub fn select(m: &Mod, ped: Guid, weapon: u32) -> bool {
+    crate::world::equip(m, ped, u64::from(weapon), false)
+}
+
+static SELECTED: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+
+/// F9's `selectprobe [weapon hex|unarmed|status]`: puts the weapon (default
+/// bare hands) in hand with [`select`] and keeps what was held before;
+/// `status` reads the hand now, to see whether it changed.
+pub fn select_command(m: &Mod, args: &[&str]) -> Result<String, String> {
+    let ped = me(m).ok_or("selectprobe: needs free roam and alive")?;
+    let now = crate::world::weapon(m, ped);
+    if args.first() == Some(&"status") {
+        let Some((asked, before)) = *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) else {
+            return Ok("selectprobe: not run yet".into());
+        };
+        let text = format!(
+            "selectprobe: asked {asked:08x}; held {before:08x} before, {now:08x} now: {}",
+            if now == u64::from(asked) { "it worked" } else { "not changed" }
+        );
+        m.log(&text);
+        return Ok(text);
+    }
+    let weapon = parse_hand(args.first().copied().unwrap_or("unarmed"))?;
+    let carried = select(m, ped, weapon);
+    *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) = Some((weapon, now));
+    Ok(format!("selectprobe: held {now:08x}; asked {weapon:08x} (carried: {carried}); `selectprobe status` in a moment for the answer"))
 }
 
 /// Our own character, when weapons may change: in free roam and alive.
@@ -250,6 +297,16 @@ mod tests {
         assert!(parse("5595784f").is_err());
         assert!(parse("123456789").is_err());
         assert!(parse("zz").is_err());
+    }
+
+    #[test]
+    fn bare_hands_or_a_weapon_in_hand() {
+        assert_eq!(parse_hand("unarmed"), Ok(0x5595784f));
+        assert_eq!(parse_hand("Fists"), Ok(0x5595784f));
+        assert_eq!(parse_hand("0x5595784F"), Ok(0x5595784f));
+        assert_eq!(parse_hand("362c337e"), Ok(0x362c337e));
+        assert!(parse_hand("0").is_err());
+        assert!(parse_hand("kick").is_err());
     }
 
     #[test]
