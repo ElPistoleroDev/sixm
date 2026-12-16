@@ -50,6 +50,11 @@ const CARRIED: Duration = Duration::from_secs(2);
 const GROUND_LOADS: Duration = Duration::from_secs(5);
 /// A trip shorter than this (m) goes straight there.
 const NEAR: f32 = 150.0;
+/// A direct move to a map marker: how long the ground there may take to load
+/// with the player still standing where they are ([`Stage::Loading`]), and
+/// from how high it is looked for, above the highest ground.
+const PRELOAD: Duration = Duration::from_secs(3);
+const FAR_LOOK: f32 = 1000.0;
 /// A rider who is not out of the car by then stays in it.
 const GET_OUT: Duration = Duration::from_secs(2);
 
@@ -167,7 +172,12 @@ pub(crate) fn alive(m: &Mod, g: Guid) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stage { Leaving, Above, Probing, Landing, Returning, Settling }
+enum Stage {
+    /// A direct move to a map marker, before it goes: the player stands still
+    /// and in sight where they are while the game loads the place.
+    Loading,
+    Leaving, Above, Probing, Landing, Returning, Settling,
+}
 
 #[derive(Clone, Copy)]
 struct Body { guid: Guid, model: u64 }
@@ -465,6 +475,10 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool, direct: boo
     let far = probe || from.distance(to) >= NEAR;
     let short = (from.x - to.x).hypot(from.y - to.y) < crate::sky_cam::SHORT_TRIP;
     let stage = if far && !rider { Stage::Leaving } else { Stage::Landing };
+    // A direct move to a map marker loads the ground there first, the player
+    // still here: when it is read they go there in one cut, else by the sky.
+    let loading = direct && probe && stage == Stage::Leaving && !matches!(route, Route::Together(_));
+    let stage = if loading { Stage::Loading } else { stage };
     let now = Instant::now();
     let refuge = (*FOOT.lock().unwrap_or_else(PoisonError::into_inner))
         .filter(|(ped, p, _)| *ped == me && p.distance(from) > 2.5).map(|(_, p, _)| p);
@@ -481,8 +495,9 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool, direct: boo
     };
     let camera = stage == Stage::Leaving && crate::sky_cam::rise(m, from, hop);
     // With no camera (a build it doesn't know) the trip goes as it always has.
-    h.direct = direct && camera && !matches!(route, Route::Together(_));
+    h.direct = loading || (direct && camera && !matches!(route, Route::Together(_)));
     let first = match stage {
+        Stage::Loading => from,
         Stage::Leaving if camera => from,
         Stage::Leaving => high(from),
         _ => to,
@@ -494,7 +509,9 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool, direct: boo
         return Err("could not confirm teleport; returning".into());
     }
     crate::ride::clear_pending();
-    if far { crate::puppets::purge_streamed_but(m, route.car()); }
+    // Others stay in sight while the player does; they go once they leave.
+    if far && !loading { crate::puppets::purge_streamed_but(m, route.car()); }
+    if loading { focus(m, Some(to)); }
     *held() = Some(h);
     Ok(())
 }
@@ -645,6 +662,36 @@ fn look(z: f32, ground: Option<f32>, seen: &mut Option<(f32, Instant)>, now: Ins
         return Look::Hang(ground + LOW);
     }
     if steady(ground, seen, now) { Look::Land(ground) } else { Look::Wait }
+}
+
+/// Where the game loads the world: around `at`, or (`None`) around the player
+/// again.
+fn focus(m: &Mod, at: Option<Vector3>) {
+    match at {
+        Some(at) => m.call(n::SET_FOCUS_POS_AND_VEL, &Args::new().vector(at).vector(Vector3::default())),
+        None => m.call(n::CLEAR_FOCUS, &Args::new()),
+    };
+}
+
+/// The ground at `at`'s x and y, read from [`FAR_LOOK`] down: the highest
+/// there, a roof too, as the look from above finds it.
+fn ground_far(m: &Mod, at: Vector3) -> Option<f32> {
+    let mut z = [f32::NAN; 8];
+    let mut normal = [0.0f32; 8];
+    let from = Vector3::new(at.x, at.y, FAR_LOOK);
+    let found = m
+        .call(
+            n::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,
+            &Args::new().vector(from).ptr(z.as_mut_ptr()).ptr(normal.as_mut_ptr()),
+        )?
+        .bool();
+    far_ground(found, z[0])
+}
+
+/// With nothing loaded there the game finds nothing, or reads 0: never
+/// ground, as our own height is never ground in [`ground_below`].
+fn far_ground(found: bool, z: f32) -> Option<f32> {
+    (found && z.is_finite() && z != 0. && z.abs() < HIGH).then_some(z)
 }
 
 /// Whether `reading` has been the same for [`STEADY`].
@@ -819,6 +866,33 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     let leave = leave(h.direct, h.short);
     let landed = h.stage == Stage::Landing && (elapsed >= LAND || (h.direct && touched(m, h)));
     let (next, at) = match h.stage {
+        Stage::Loading => {
+            focus(m, Some(h.to));
+            let ground = ground_far(m, h.to);
+            if ground.is_none() { h.seen = None; }
+            if let Some(ground) = ground && steady(ground, &mut h.seen, Instant::now()) {
+                m.log(&format!("tp: ground at the marker read from here after {} ms", elapsed.as_millis()));
+                focus(m, None);
+                if ground < -1.5 {
+                    crate::ui::notify(m, "Your marker is in the water. Set it on land.", 5000);
+                    return !finish(m, h, true);
+                }
+                crate::puppets::purge_streamed_but(m, h.route.car());
+                h.to.z = ground + h.clearance;
+                (Stage::Landing, h.to)
+            } else if elapsed >= PRELOAD {
+                // Not loaded from here: the way that looks for it from above,
+                // the view held still.
+                m.log("tp: no ground read at the marker from here; going by the sky");
+                focus(m, None);
+                crate::puppets::purge_streamed_but(m, h.route.car());
+                h.seen = None;
+                h.direct = crate::sky_cam::rise(m, h.from, crate::sky_cam::STILL);
+                (Stage::Leaving, if h.direct { h.from } else { high(h.from) })
+            } else {
+                return true;
+            }
+        }
         Stage::Leaving if elapsed >= leave && crate::sky_cam::risen() => (Stage::Above, high(h.to)),
         Stage::Above if h.probe && (h.direct || elapsed >= LOOK) => {
             // A roof or mountain above MID, if it shows from up here already.
@@ -926,6 +1000,7 @@ fn release(m: &Mod, body: Body, to: Vector3, waited: bool) -> bool {
 /// Resolve the car and an ejected local ped independently: one success
 /// must never discard a pending release for the other.
 fn finish(m: &Mod, h: &mut Held, cancel: bool) -> bool {
+    if h.stage == Stage::Loading { focus(m, None); }
     if h.stage == Stage::Settling { return true; }
     if cancel {
         if h.stage != Stage::Returning {
@@ -1132,6 +1207,17 @@ mod tests {
     }
 
     #[test]
+    fn the_ground_read_from_afar_is_only_what_was_loaded() {
+        assert_eq!(far_ground(true, 31.5), Some(31.5));
+        assert_eq!(far_ground(true, -4.), Some(-4.), "under water: the caller says so");
+        for (found, z) in [(false, 31.5), (true, 0.), (true, f32::NAN), (true, HIGH), (true, -HIGH - 1.)] {
+            assert_eq!(far_ground(found, z), None);
+        }
+        // From above the highest ground, and given up well before the trip's limit.
+        assert!(FAR_LOOK > HIGH && PRELOAD < PROBE_LIMIT);
+    }
+
+    #[test]
     fn a_height_counts_once_it_has_stayed_the_same() {
         let (now, mut seen) = (Instant::now(), None);
         assert!(!steady(1., &mut seen, now));
@@ -1145,7 +1231,7 @@ mod tests {
 
     #[test]
     fn the_view_comes_back_only_after_the_release() {
-        for stage in [Stage::Leaving, Stage::Above, Stage::Probing, Stage::Landing, Stage::Returning] {
+        for stage in [Stage::Loading, Stage::Leaving, Stage::Above, Stage::Probing, Stage::Landing, Stage::Returning] {
             assert!(!shows(stage, true, true));
         }
         assert!(!shows(Stage::Settling, false, false));
