@@ -311,6 +311,8 @@ struct Peer {
     wanted: Option<wanted::Report>,
     passenger_at: Option<Instant>,
     driver_at: Option<Instant>,
+    /// Whether their last admitted driver state said the engine runs ([`crate::proto::flags::ENGINE`]).
+    engine: bool,
     /// The seat of their last admitted link ([`crate::proto::NO_SEAT`] if none).
     seat: i8,
     /// The car their last state had them in: model, driving, seat, when.
@@ -1419,6 +1421,16 @@ impl Handle {
         hub(&self.hub).peers.get(&id).map(|p| {
             p.seat_parent.map(|car| (car, p.driver_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2))))
         })
+    }
+
+    /// Whether shared car `car`'s engine runs, as the game of the player
+    /// driving it said in the last 2 s; `None` when nobody drives it now.
+    /// A claim of that game, like the rest of its state.
+    pub fn engine(&self, car: u32) -> Option<bool> {
+        let fresh = |t: Option<Instant>| t.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        hub(&self.hub).peers.values()
+            .find(|p| p.seat_parent == Some(car) && fresh(p.driver_at))
+            .map(|p| p.engine)
     }
 
     /// Moves player `id` to `zone`. Their shared cars stay behind.
@@ -2638,6 +2650,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             wanted: None,
             passenger_at: None,
             driver_at: None,
+            engine: false,
             seat: crate::proto::NO_SEAT,
             car: None,
             heading: 0.0,
@@ -3180,6 +3193,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
+                            peer.engine=peer.driver_at.is_some() && state.flags & crate::proto::flags::ENGINE != 0;
                             if let (Some(car),Some(at))=(admitted,peer.driver_at) {
                                 peer.driver_hold=Some((car,at));
                             } else if (state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0)

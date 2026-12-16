@@ -658,6 +658,28 @@ fn map_waypoint(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// `sound.play(name, set)`: one of the game's interface sounds for this
+/// player only. True when played; false when this build knows no native for
+/// it (see F9 `soundprobe`) or the game refused the call. At most
+/// [`SOUNDS_PER_SECOND`] a second per resource; more raise.
+const SOUNDS_PER_SECOND: u32 = 8;
+fn sound_play(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let (mm, budget) = (m.clone(), Rc::new(std::cell::Cell::new((std::time::Instant::now(), 0u32))));
+    vm.function("sound", "play", move |_, (name, set): (String, String)| {
+        let good = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic());
+        if !good(&name) || !good(&set) {
+            return Err(mlua::Error::runtime("sound.play: a name and a set, 1 to 64 printable characters each"));
+        }
+        let (since, n) = budget.get();
+        let (since, n) = if since.elapsed().as_secs() >= 1 { (std::time::Instant::now(), 0) } else { (since, n) };
+        if n >= SOUNDS_PER_SECOND {
+            return Err(mlua::Error::runtime(format!("sound.play: at most {SOUNDS_PER_SECOND} a second")));
+        }
+        budget.set((since, n + 1));
+        Ok(crate::sound_probe::play(&mm, &name, &set))
+    })
+}
+
 /// Whether the waypoint on the map (`now`, as [`read_marker`] gives it) is
 /// still the one put at `mine`: within 2 m across the map.
 fn still_ours(now: Option<Vector3>, mine: (f32, f32)) -> bool {
@@ -2524,6 +2546,7 @@ impl Runtime {
         })?;
         hide_icons(vm, &self.shared, crate::map_icons::supported() && crate::story::free(m))?;
         map_waypoint(vm, m)?;
+        sound_play(vm, m)?;
         nameplate_calls(vm, || sixm_egui::status().error.is_none())?;
         health_calls(vm, m)?;
 

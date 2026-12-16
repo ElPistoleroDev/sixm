@@ -1807,6 +1807,11 @@ mod tests {
         let h = server.handle();
         until(|| h.seat(a) == Some(Some((car, true))) && h.seat(b) == Some(Some((car, false)))
             && h.seat(c) == Some(Some((other, true))));
+        // The engine is the driver's game's to say: off until it says it runs.
+        assert_eq!((h.engine(car), h.engine(other)), (Some(false), Some(false)));
+        driver.send_state(PlayerState { seq: 2, flags: flags::DRIVER | flags::IN_VEHICLE | flags::ENGINE, ..driving });
+        until(|| h.engine(car) == Some(true));
+        assert_eq!(h.engine(car + other + 1), None, "a car nobody drives");
         // Reliable messages from a given connection are processed in order.
         // The extra spawn lets us wait until both reports reached the server.
         driver.report_wanted(car, 3);

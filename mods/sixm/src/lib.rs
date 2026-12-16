@@ -173,6 +173,7 @@ mod screen_fx;
 mod fx_trace;
 mod world_props;
 mod waypoint_probe;
+mod sound_probe;
 mod armour_probe;
 mod weapon_api;
 mod scene_objects;
@@ -732,6 +733,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "prophide" => world_props::command(m, false, &w.collect::<Vec<_>>()),
         "propshow" => world_props::command(m, true, &w.collect::<Vec<_>>()),
         "waypointprobe" => waypoint_probe::command(m, &w.collect::<Vec<_>>()),
+        "soundprobe" => sound_probe::command(m, &w.collect::<Vec<_>>()),
         "armourprobe" => armour_probe::command(m, &w.collect::<Vec<_>>()),
         "weaponprobe" => weapon_api::command(m, &w.collect::<Vec<_>>()),
         "camprobe" => camera_kick::command(m, &w.collect::<Vec<_>>()),
