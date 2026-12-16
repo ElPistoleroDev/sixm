@@ -2542,26 +2542,12 @@ impl Runtime {
                 None => Ok(Value::Nil),
             }
         })?;
-<<<<<<< HEAD
         skin_api(m, vm)?;
-=======
-        // Playing as another ped (`crate::skin`): the model as hex.
-        vm.function("skin", "set", move |_, model: String| {
-            let model = u64::from_str_radix(model.trim_start_matches("0x"), 16).map_err(|_| mlua::Error::runtime("not a model hash"))?;
-            crate::skin::become_model(model);
-            Ok(())
-        })?;
-        vm.function("skin", "reset", move |_, ()| {
-            crate::skin::back();
-            Ok(())
-        })?;
-        vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
         // What this player holds. Read from the game each call; nothing is kept.
         let mm = m.clone();
         vm.function("weapon", "current", move |_, ()| {
             Ok(game::player_ped(&mm).and_then(|ped| weapon_hex(crate::world::weapon(&mm, ped))))
         })?;
->>>>>>> feat/ambient-off-vehicles
         anim_api(vm)?;
         car_api(vm, m)?;
         phone_api(vm)?;
@@ -2672,7 +2658,6 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     })
 }
 
-<<<<<<< HEAD
 /// Playing as another ped (`crate::skin`): the model as hex, and the key of
 /// one of its looks.
 fn skin_api(m: &Mod, vm: &Vm) -> Result<(), String> {
@@ -2714,7 +2699,6 @@ fn preset_key(text: &str) -> Option<u32> {
     u32::from_str_radix(digits, 16).ok().filter(|&key| key != 0)
 }
 
-=======
 /// `car.door([car,] door, open)` and `car.doors([car])`: a door of a car whose
 /// state our game sends, and which doors are open (see `car_doors`). The
 /// first answers true, or false and why. Nothing is held, and a call for a
@@ -2746,7 +2730,6 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
     })
 }
 
->>>>>>> feat/ambient-off-vehicles
 /// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
 /// `anim.stop([blend])` and `anim.playing()`: a clip on our own ped only, by
 /// its names. The others see it through the pose; which clips a server
@@ -3198,11 +3181,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-<<<<<<< HEAD
-        health_amount, input_claims, map_location, map_marks, point, run_started,
-=======
-        health_amount, input_claims, map_marks, revive_point, run_started, weapon_hex,
->>>>>>> feat/ambient-off-vehicles
+        health_amount, input_claims, map_location, map_marks, point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3481,14 +3460,16 @@ mod input_tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn a_look_key_is_short_hex_and_never_zero() {
         use super::preset_key;
         assert_eq!(preset_key("0x55aa1234"), Some(0x55aa_1234));
         assert_eq!(preset_key("7f"), Some(0x7f));
         for bad in ["", "0x", "0", "00000000", "+7f", "0x0x7f", "123456789", "look", "7f "] {
             assert_eq!(preset_key(bad), None, "{bad:?}");
-=======
+        }
+    }
+
+    #[test]
     fn a_car_held_while_stopping_or_before_a_failed_start_goes() {
         let _serial = crate::car_lights::serial_for_test();
         // The holds are one list for the whole client: these names are this test's own.
@@ -3583,12 +3564,10 @@ mod input_tests {
             "car.lights({high_beams = 1})",
         ] {
             assert!(vm.load("bad", bad).is_err(), "{bad} should raise");
->>>>>>> feat/ambient-off-vehicles
         }
     }
 
     #[test]
-<<<<<<< HEAD
     fn a_look_set_by_a_script_goes_when_the_resource_stops() {
         // The player's model is one for the whole client: only this test asks.
         use super::{Running, Runtime};
@@ -3611,7 +3590,9 @@ mod input_tests {
         rt.running.insert("look-life".into(), Running { vm, hash: "same".into() });
         rt.stop(&m, "look-life");
         assert!(!crate::skin::owned_by("look-life"));
-=======
+    }
+
+    #[test]
     fn car_lights_options_read_as_written() {
         use crate::car_lights::Lights;
         use crate::vehicle_lights::IndicatorMode;
@@ -3635,7 +3616,6 @@ mod input_tests {
         for (name, mode) in [("off", IndicatorMode::Off), ("right", IndicatorMode::Right), ("hazard", IndicatorMode::Hazard)] {
             assert_eq!(parse(&format!("return {{indicators = '{name}'}}")).unwrap().indicators, Some(mode));
         }
->>>>>>> feat/ambient-off-vehicles
     }
 
     #[test]
