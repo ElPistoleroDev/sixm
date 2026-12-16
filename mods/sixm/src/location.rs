@@ -12,17 +12,41 @@
 //! taken from it.
 //!
 //! The words are the label's in the title's loaded texts
-//! ([`crate::game_text`]). In test-12 no street label the game gave had
-//! words that way (why is not known yet), so a label is now tried more than one way
-//! ([`WAYS`]) and the first words win; `mod sixm location` shows what each
-//! way finds, to learn from one look in the game which one is right.
+//! ([`crate::game_text`]). In test-12 and test-25 no street label the game
+//! gave had words when SixM asked the lookup for any table, as written or
+//! with its bytes swapped ([`WAYS`]). So each label is now watched
+//! ([`crate::game_text::watch`]): when the game itself looks it up, SixM
+//! asks the lookup again the way the game did (its selector and flag), and
+//! failing that uses the words the game got. A way the game used for one
+//! street is used for the others too. `mod sixm location` shows all of it.
+//!
+//! (test-25's "looked up by the game: yes" was SixM's own lookup: the hook
+//! counted it too. It no longer does.)
 //!
 //! The area has no known way in: the title has no `GET_NAME_OF_ZONE`, and
 //! what its zone natives take and give is not known well enough to call them.
 
+use std::sync::Mutex;
+
 use larp_mod_api::{Args, Mod, Vector3, game, natives as n};
 
-use crate::game_text::Found;
+use crate::game_text::{ANY_TABLE, Found, GameLookup};
+
+/// The selector and flag the game's own lookup used for a street's label,
+/// once one was seen to find it.
+static LEARNED: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+
+fn learned() -> Option<(u64, bool)> {
+    *LEARNED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn learn(game: &GameLookup) {
+    if let GameLookup::Seen(seen) = game
+        && seen.hit
+    {
+        *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some((seen.selector, seen.by_hash));
+    }
+}
 
 /// What the game calls a place; `None` where it has no name, or the name's
 /// text isn't loaded. `cross` is another street close by, usually the one
@@ -116,13 +140,80 @@ fn describe(found: &Found) -> String {
     }
 }
 
+/// The words of `label`: asked the way the game's own lookup asked (for
+/// this label, or one learned from another street), else the words the
+/// game got, else by the first of [`WAYS`]. `as_game(label, selector,
+/// by_hash)` is the lookup.
+fn words_for(
+    label: u32,
+    game: &GameLookup,
+    learned: Option<(u64, bool)>,
+    as_game: impl Fn(u32, u64, bool) -> Found,
+) -> Option<String> {
+    let some = |w: Option<String>| w.filter(|w| !w.trim().is_empty());
+    if let GameLookup::Seen(seen) = game
+        && seen.hit
+    {
+        if let Some(w) = some(words_in(as_game(label, seen.selector, seen.by_hash))) {
+            return Some(w);
+        }
+        if let Some(w) = some(seen.words.clone()) {
+            return Some(w);
+        }
+    }
+    if let Some((selector, by_hash)) = learned
+        && (selector, by_hash) != (ANY_TABLE, true)
+        && let Some(w) = some(words_in(as_game(label, selector, by_hash)))
+    {
+        return Some(w);
+    }
+    first_words(label, |l| as_game(l, ANY_TABLE, true))
+}
+
+/// The words of a street's label, which is watched from now on.
+fn words(label: u32) -> Option<String> {
+    crate::game_text::watch(label);
+    let game = crate::game_text::game_lookup(label);
+    learn(&game);
+    words_for(label, &game, learned(), crate::game_text::look_up_as)
+}
+
+/// What the game's own lookup of a label did, for the console.
+fn describe_game(game: &GameLookup) -> String {
+    match game {
+        GameLookup::NotWatched => "can't be watched in this build".into(),
+        GameLookup::NotYet => "not seen yet (watched from now: wait or walk a little, then location again)".into(),
+        GameLookup::Seen(s) => {
+            let yes = |b: bool| if b { "yes" } else { "no" };
+            let got = match (s.hit, s.plain) {
+                (false, _) => "nothing".to_owned(),
+                (true, plain) => format!(
+                    "{}, words {}",
+                    if plain { "a plain text" } else { "another kind of text" },
+                    s.words.as_ref().map_or_else(|| "none".to_owned(), |w| format!("{w:?}"))
+                ),
+            };
+            format!(
+                "{} times, selector {:016x}, by hash {}, out slot {}; it got {got}",
+                s.times,
+                s.selector,
+                yes(s.by_hash),
+                yes(s.out_given)
+            )
+        }
+    }
+}
+
 /// The console's lines for one label: what the game wrote, what each way
-/// finds, and whether the game itself looked it up.
+/// finds, whether the game itself looked it up, what it passed and got, and
+/// what asking its way again gives.
 fn report(
     what: &str,
     written: [u32; 4],
     look_up: impl Fn(u32) -> Found,
     asked: impl Fn(u32) -> Option<(bool, usize)>,
+    game: &GameLookup,
+    as_game: impl Fn(u32, u64, bool) -> Found,
 ) -> Vec<String> {
     let label = written[0];
     let mut lines = vec![format!(
@@ -142,6 +233,13 @@ fn report(
         Some((true, _)) => "  looked up by the game: yes".into(),
         Some((false, kept)) => format!("  looked up by the game: not among the {kept} labels kept"),
     });
+    lines.push(format!("  the game's own lookup: {}", describe_game(game)));
+    if let GameLookup::Seen(s) = game {
+        lines.push(format!(
+            "  asked the game's way again: {}",
+            describe(&as_game(label, s.selector, s.by_hash))
+        ));
+    }
     lines
 }
 
@@ -166,7 +264,7 @@ pub(crate) fn look(m: &Mod, at: Option<Vector3>) -> Option<Names> {
         Some(at) => at,
         None => game::coords(m, game::player_ped(m)?)?,
     };
-    Some(names(labels(m, at)?, |l| first_words(l, crate::game_text::look_up)))
+    Some(names(labels(m, at)?, words))
 }
 
 /// `mod sixm location [x y z]`: what the game gives for a place, to check it
@@ -189,15 +287,46 @@ pub(crate) fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
         return Err("this build's street names can't be read".into());
     }
     let (street, cross) = written(m, at).ok_or("the game could not be asked")?;
-    let found = names((street[0], cross[0]), |l| first_words(l, crate::game_text::look_up));
+    let watching = crate::game_text::research();
+    // Watched before anything else, so the reports below show the state of
+    // both labels.
+    for label in [street[0], cross[0]] {
+        crate::game_text::watch(label);
+    }
+    let (game_street, game_cross) =
+        (crate::game_text::game_lookup(street[0]), crate::game_text::game_lookup(cross[0]));
+    learn(&game_street);
+    learn(&game_cross);
+    let found = names((street[0], cross[0]), words);
     let language = m
         .native_exists(n::GET_CURRENT_LANGUAGE)
         .then(|| m.call(n::GET_CURRENT_LANGUAGE, &Args::new()))
         .flatten()
         .map_or_else(|| "?".to_owned(), |r| format!("{:#x}", r.0[0]));
     let mut lines = vec![format!("location {at}, game language {language}")];
-    lines.extend(report("street", street, crate::game_text::look_up, crate::game_text::was_asked));
-    lines.extend(report("cross", cross, crate::game_text::look_up, crate::game_text::was_asked));
+    use crate::game_text::{look_up, look_up_as, was_asked};
+    lines.extend(report("street", street, look_up, was_asked, &game_street, look_up_as));
+    lines.extend(report("cross", cross, look_up, was_asked, &game_cross, look_up_as));
+    lines.push(if !watching {
+        "the game's text lookups: can't be watched in this build".to_owned()
+    } else {
+        let seen = crate::game_text::selectors();
+        if seen.is_empty() {
+            "the game's text lookups by selector: none seen yet (watched from now)".to_owned()
+        } else {
+            let each: Vec<String> = seen
+                .iter()
+                .map(|&(value, times, not_by_hash, sample)| {
+                    let other = if not_by_hash > 0 { format!(", {not_by_hash} not by hash") } else { String::new() };
+                    format!("{value:016x} x{times}{other} (e.g. {sample:08x})")
+                })
+                .collect();
+            format!("the game's text lookups by selector: {}", each.join(" | "))
+        }
+    });
+    if let Some((selector, by_hash)) = learned() {
+        lines.push(format!("street way learned from the game: selector {selector:016x}, by hash {by_hash}"));
+    }
     lines.push(format!("map.location gives: street {:?} | cross {:?}", found.street, found.cross));
     let text = lines.join("\n");
     m.log(&text);
@@ -207,6 +336,7 @@ pub(crate) fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_text::Seen;
 
     fn words(label: u32) -> Option<String> {
         match label {
@@ -257,17 +387,74 @@ mod tests {
 
     #[test]
     fn the_report_shows_every_way() {
-        let lines = report("street", [0x0102_0304, 7, 0, 0], tables, |_| None);
+        let as_game = |l: u32, _: u64, _: bool| tables(l);
+        let lines = report("street", [0x0102_0304, 7, 0, 0], tables, |_| None, &GameLookup::NotWatched, as_game);
         assert_eq!(lines[0], "street: written 01020304 00000007 00000000 00000000");
         assert_eq!(lines[1], "  as written 01020304: a text without words");
         assert_eq!(lines[2], "  bytes swapped 04030201: \"Swapped Way\"");
         assert!(lines[3].contains("not watched"));
-        let lines = report("cross", [0x3333_3333, 0, 0, 0], tables, |_| Some((false, 12)));
+        assert_eq!(lines[4], "  the game's own lookup: can't be watched in this build");
+        assert_eq!(lines.len(), 5);
+        let lines = report("cross", [0x3333_3333, 0, 0, 0], tables, |_| Some((false, 12)), &GameLookup::NotYet, as_game);
         let other = "another kind of text (vtable outside the title, slot 1 outside the title)";
         assert_eq!(lines[1], format!("  as written 33333333: {other}, words none"));
         assert_eq!(lines[3], "  looked up by the game: not among the 12 labels kept");
-        let none = report("cross", [0; 4], tables, |_| panic!("asked about 0"));
+        assert!(lines[4].contains("not seen yet"));
+        let seen = GameLookup::Seen(Seen {
+            selector: 0x0000_0001_0000_0002,
+            by_hash: true,
+            out_given: false,
+            hit: true,
+            plain: true,
+            words: Some("Ocean Drive".into()),
+            times: 3,
+        });
+        let lines = report("street", [0x1111_1111, 0, 0, 0], tables, |_| Some((true, 1)), &seen, as_game);
+        assert_eq!(
+            lines[4],
+            "  the game's own lookup: 3 times, selector 0000000100000002, by hash yes, out slot no; \
+             it got a plain text, words \"Ocean Drive\""
+        );
+        assert_eq!(lines[5], "  asked the game's way again: \"Ocean Drive\"");
+        let none = report("cross", [0; 4], tables, |_| panic!("asked about 0"), &seen, as_game);
         assert_eq!(none, ["cross: written 00000000 00000000 00000000 00000000", "  none here"]);
+    }
+
+    fn seen(selector: u64, hit: bool, words: Option<&str>) -> GameLookup {
+        GameLookup::Seen(Seen {
+            selector,
+            by_hash: true,
+            out_given: true,
+            hit,
+            plain: true,
+            words: words.map(str::to_owned),
+            times: 1,
+        })
+    }
+
+    /// Texts only found with selector 7.
+    fn street_table(label: u32, selector: u64, _: bool) -> Found {
+        match (label, selector) {
+            (0x10, 7) => Found::Words("Vice Boulevard".into()),
+            (0x20, 7) => Found::Words("Ocean Drive".into()),
+            (0x1111_1111, ANY_TABLE) => Found::Words("Any Table".into()),
+            _ => Found::Missing,
+        }
+    }
+
+    #[test]
+    fn the_games_own_way_wins() {
+        // The game found it with selector 7: asked that way again.
+        assert_eq!(words_for(0x10, &seen(7, true, None), None, street_table), Some("Vice Boulevard".into()));
+        // Asked again it gives nothing: the words the game got.
+        assert_eq!(words_for(0x30, &seen(7, true, Some("Got")), None, street_table), Some("Got".into()));
+        // The game found nothing: its words are no help.
+        assert_eq!(words_for(0x30, &seen(7, false, Some("Got")), None, street_table), None);
+        // Not looked up by the game: the way learned from another street.
+        assert_eq!(words_for(0x20, &GameLookup::NotYet, Some((7, true)), street_table), Some("Ocean Drive".into()));
+        // Else any table, as before.
+        assert_eq!(words_for(0x1111_1111, &GameLookup::NotWatched, None, street_table), Some("Any Table".into()));
+        assert_eq!(words_for(0x20, &GameLookup::NotWatched, Some((ANY_TABLE, true)), street_table), None);
     }
 
     #[test]
