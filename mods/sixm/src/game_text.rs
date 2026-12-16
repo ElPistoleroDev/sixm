@@ -16,10 +16,11 @@
 //! `1.0.2.1`); the addresses here are resolved for the same image and
 //! compared before use. No code is taken from it.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const EXISTS: usize = 0x1CD_5270;
@@ -35,7 +36,8 @@ const FIND_ENTRY: [u8; 22] = [
 ];
 const GET_WORDS: usize = 0x375_6770;
 const GET_WORDS_ENTRY: [u8; 8] = [0x48, 0x8B, 0x41, 0x08, 0xC5, 0xF8, 0x57, 0xC0];
-const ANY_TABLE: u64 = 0xFFFF_FFFF_0000_0000;
+/// The selector SixM asks the lookup with: any loaded table.
+pub(crate) const ANY_TABLE: u64 = 0xFFFF_FFFF_0000_0000;
 
 /// Longest words, in bytes.
 pub const MOST_BYTES: usize = 255;
@@ -103,9 +105,19 @@ fn base(s: &mut State) -> Result<usize, String> {
 /// # Safety
 /// The text lock is held; `base` is the checked title.
 unsafe fn any_entry(base: usize, label: u32) -> Option<usize> {
+    unsafe { entry_as(base, label, ANY_TABLE, true) }
+}
+
+/// The entry the title's lookup gives for `label` asked with `selector` and
+/// `by_hash`, as one of the game's own callers asked; with the lock held.
+///
+/// # Safety
+/// The text lock is held; `base` is the checked title; `selector` and
+/// `by_hash` are [`ANY_TABLE`] and true, or what the game itself passed.
+unsafe fn entry_as(base: usize, label: u32, selector: u64, by_hash: bool) -> Option<usize> {
     let find: extern "system" fn(*mut u64, u32, bool, usize) -> usize = unsafe { std::mem::transmute(base + FIND) };
-    let mut selector = ANY_TABLE;
-    let e = find(&mut selector, label, true, 0);
+    let mut selector = selector;
+    let e = find(&mut selector, label, by_hash, 0);
     (e != 0 && crate::pool::readable(e, 16)).then_some(e)
 }
 
@@ -130,12 +142,34 @@ unsafe fn entry(base: usize, label: u32) -> Option<usize> {
     unsafe { plain(base, e) }.then_some(e)
 }
 
-/// `work` with the title's text lock held.
+thread_local! {
+    /// SixM itself is looking a text up on this thread: the lookup's hook
+    /// keeps no research record of it (only the game's own lookups count).
+    static OURS_ASKING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Ours(bool);
+
+impl Drop for Ours {
+    fn drop(&mut self) {
+        let was = self.0;
+        OURS_ASKING.with(|c| c.set(was));
+    }
+}
+
+/// `work` as SixM's own text lookup, which [`was_asked`] and
+/// [`game_lookup`] leave out.
+pub(crate) fn as_ours<R>(work: impl FnOnce() -> R) -> R {
+    let _back = Ours(OURS_ASKING.with(|c| c.replace(true)));
+    work()
+}
+
+/// `work` with the title's text lock held (as SixM's own lookup).
 fn locked<R>(base: usize, work: impl FnOnce() -> R) -> R {
     let lock: extern "system" fn(usize) = unsafe { std::mem::transmute(base + LOCK) };
     let unlock: extern "system" fn(usize) = unsafe { std::mem::transmute(base + UNLOCK) };
     lock(base + TEXT_LOCK);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| as_ours(work)));
     unlock(base + TEXT_LOCK);
     r.unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
@@ -348,11 +382,19 @@ pub enum Found {
 /// What the title has under `label`, of whatever kind: to find out why a
 /// label gives no words. Read only.
 pub fn look_up(label: u32) -> Found {
+    look_up_as(label, ANY_TABLE, true)
+}
+
+/// [`look_up`], asking the title's lookup with `selector` and `by_hash` as
+/// the game itself asked it for a label ([`GameLookup::Seen`]). Only
+/// values the game passed, or [`ANY_TABLE`] and true. Read only.
+pub fn look_up_as(label: u32, selector: u64, by_hash: bool) -> Found {
     with(|s| {
         let Ok(base) = base(s) else { return Found::Unreadable };
         locked(base, || {
-            // SAFETY: the lock is held, the title checked.
-            let Some(e) = (unsafe { any_entry(base, label) }) else { return Found::Missing };
+            // SAFETY: the lock is held, the title checked; the selector and
+            // flag are ours or the game's own (see above).
+            let Some(e) = (unsafe { entry_as(base, label, selector, by_hash) }) else { return Found::Missing };
             let bytes = c_string(words_of(e));
             // SAFETY: an entry just found, the lock still held.
             if unsafe { plain(base, e) } {
@@ -468,8 +510,223 @@ pub fn was_asked(hash: u32) -> Option<(bool, usize)> {
     Some((kept.contains(&hash), kept.len()))
 }
 
+// ---- the game's own lookups of watched labels --------------------------
+//
+// A label SixM wants words for (a street's, from `map.location`) is watched:
+// when the game itself looks it up, the hook keeps what the game passed
+// (the selector its first argument points at, the flag, whether it gave an
+// out slot) and what it got back (an entry or none, of which kind, and its
+// words). So SixM can ask the lookup the same way, or use the words the
+// game got. SixM's own lookups are left out ([`as_ours`]).
+
+const MOST_WATCHED: usize = 16;
+static WATCH_HASH: [AtomicU32; MOST_WATCHED] = [const { AtomicU32::new(0) }; MOST_WATCHED];
+static WATCH_SELECTOR: [AtomicU64; MOST_WATCHED] = [const { AtomicU64::new(0) }; MOST_WATCHED];
+static WATCH_FLAGS: [AtomicU32; MOST_WATCHED] = [const { AtomicU32::new(0) }; MOST_WATCHED];
+static WATCH_TIMES: [AtomicU32; MOST_WATCHED] = [const { AtomicU32::new(0) }; MOST_WATCHED];
+static WATCH_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// The words the game's lookup gave a watched label, by label.
+static WATCH_WORDS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
+/// The checked title, for the hook (which must not take [`STATE`]).
+static TITLE: AtomicUsize = AtomicUsize::new(0);
+
+const BY_HASH: u32 = 1;
+const OUT_GIVEN: u32 = 2;
+const HIT: u32 = 4;
+const PLAIN: u32 = 8;
+
+/// Research (`location`, `gametext asked on`): every selector the game's
+/// lookups pass, how often, and one label asked with it.
+static RECORD: AtomicBool = AtomicBool::new(false);
+const MOST_SELECTORS: usize = 16;
+static SEL_USED: [AtomicBool; MOST_SELECTORS] = [const { AtomicBool::new(false) }; MOST_SELECTORS];
+static SEL_VALUE: [AtomicU64; MOST_SELECTORS] = [const { AtomicU64::new(0) }; MOST_SELECTORS];
+static SEL_TIMES: [AtomicU32; MOST_SELECTORS] = [const { AtomicU32::new(0) }; MOST_SELECTORS];
+static SEL_NOT_BY_HASH: [AtomicU32; MOST_SELECTORS] = [const { AtomicU32::new(0) }; MOST_SELECTORS];
+static SEL_SAMPLE: [AtomicU32; MOST_SELECTORS] = [const { AtomicU32::new(0) }; MOST_SELECTORS];
+
+/// What the game's own lookup of a watched label passed and got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// The value the lookup's first argument pointed at.
+    pub selector: u64,
+    pub by_hash: bool,
+    /// Whether it gave the lookup's fourth argument (an out slot).
+    pub out_given: bool,
+    /// Whether the lookup gave an entry.
+    pub hit: bool,
+    /// Whether that entry is a plain text.
+    pub plain: bool,
+    /// The words that entry held then, if they read as text.
+    pub words: Option<String>,
+    /// How often the game looked it up while watched.
+    pub times: u32,
+}
+
+/// Whether the game itself looked a label up while SixM watched it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameLookup {
+    /// Not watched: this build's lookup can't be hooked, or the label was
+    /// never given to [`watch`] (or was pushed out by newer ones).
+    NotWatched,
+    /// Watched, not looked up by the game since.
+    NotYet,
+    Seen(Seen),
+}
+
+fn watched(hash: u32) -> Option<usize> {
+    if hash == 0 {
+        return None;
+    }
+    WATCH_HASH.iter().position(|h| h.load(Ordering::Acquire) == hash)
+}
+
+/// Keeps what the game's own lookups of `label` pass and get from now on.
+/// False if the lookup can't be hooked in this build.
+pub fn watch(label: u32) -> bool {
+    if label == 0 || OFF.load(Ordering::Acquire) {
+        return false;
+    }
+    if with(|s| ours_ready(s).is_err()) {
+        return false;
+    }
+    if watched(label).is_some() {
+        return true;
+    }
+    let i = WATCH_NEXT.fetch_add(1, Ordering::AcqRel) % MOST_WATCHED;
+    let old = WATCH_HASH[i].swap(0, Ordering::AcqRel);
+    WATCH_FLAGS[i].store(0, Ordering::Release);
+    WATCH_TIMES[i].store(0, Ordering::Release);
+    WATCH_SELECTOR[i].store(0, Ordering::Release);
+    if let Some(words) = WATCH_WORDS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        words.remove(&old);
+        words.remove(&label);
+    }
+    WATCH_HASH[i].store(label, Ordering::Release);
+    true
+}
+
+/// What the game's own lookup of `label` passed and got, if it was watched.
+pub fn game_lookup(label: u32) -> GameLookup {
+    let Some(i) = watched(label) else { return GameLookup::NotWatched };
+    let times = WATCH_TIMES[i].load(Ordering::Acquire);
+    if times == 0 {
+        return GameLookup::NotYet;
+    }
+    let flags = WATCH_FLAGS[i].load(Ordering::Acquire);
+    let words = WATCH_WORDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|w| w.get(&label).cloned());
+    GameLookup::Seen(Seen {
+        selector: WATCH_SELECTOR[i].load(Ordering::Acquire),
+        by_hash: flags & BY_HASH != 0,
+        out_given: flags & OUT_GIVEN != 0,
+        hit: flags & HIT != 0,
+        plain: flags & PLAIN != 0,
+        words,
+        times,
+    })
+}
+
+/// Research on: the selectors the game's lookups pass are counted (and
+/// the hook is put in). False if it can't be.
+pub fn research() -> bool {
+    if with(|s| ours_ready(s).is_err()) {
+        return false;
+    }
+    RECORD.store(true, Ordering::Release);
+    true
+}
+
+/// The selectors the game's lookups passed since [`research`]: the value,
+/// how often, how often without `by_hash`, and one label asked with it.
+pub fn selectors() -> Vec<(u64, u32, u32, u32)> {
+    (0..MOST_SELECTORS)
+        .filter(|&i| SEL_USED[i].load(Ordering::Acquire) && SEL_TIMES[i].load(Ordering::Acquire) > 0)
+        .map(|i| {
+            (
+                SEL_VALUE[i].load(Ordering::Acquire),
+                SEL_TIMES[i].load(Ordering::Acquire),
+                SEL_NOT_BY_HASH[i].load(Ordering::Acquire),
+                SEL_SAMPLE[i].load(Ordering::Acquire),
+            )
+        })
+        .collect()
+}
+
+fn count_selector(selector: u64, by_hash: bool, hash: u32) {
+    for i in 0..MOST_SELECTORS {
+        if !SEL_USED[i].load(Ordering::Acquire) {
+            if SEL_USED[i].compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                SEL_VALUE[i].store(selector, Ordering::Release);
+                SEL_SAMPLE[i].store(hash, Ordering::Release);
+            } else {
+                continue;
+            }
+        } else if SEL_VALUE[i].load(Ordering::Acquire) != selector {
+            continue;
+        }
+        SEL_TIMES[i].fetch_add(1, Ordering::AcqRel);
+        if !by_hash {
+            SEL_NOT_BY_HASH[i].fetch_add(1, Ordering::AcqRel);
+        }
+        return;
+    }
+}
+
+/// 8 bytes at `at`, if they can be read.
+fn read_u64(at: usize) -> Option<u64> {
+    let mut b = [0u8; 8];
+    crate::pool::copy(at, &mut b).then(|| u64::from_le_bytes(b))
+}
+
+/// Notes what the game's lookup of watched slot `i` passed and got.
+fn note(i: usize, hash: u32, selector: u64, by_hash: bool, out_given: bool, e: usize) {
+    let mut flags = (if by_hash { BY_HASH } else { 0 }) | (if out_given { OUT_GIVEN } else { 0 });
+    let mut words = None;
+    if e != 0
+        && let (Some(vtable), Some(field)) = (read_u64(e), read_u64(e + 8))
+    {
+        flags |= HIT;
+        let (vtable, field) = (vtable as usize, field as usize);
+        let title = TITLE.load(Ordering::Acquire);
+        let ours = VTABLE.load(Ordering::Acquire);
+        let getter = if vtable == 0 { None } else { read_u64(vtable + 8) };
+        if vtable != 0 && (vtable == ours || title != 0 && getter == Some((title + GET_WORDS) as u64)) {
+            flags |= PLAIN;
+        }
+        words = c_string(field).and_then(|b| String::from_utf8(b).ok()).filter(|w| fit(w).is_ok());
+    }
+    if WATCH_HASH[i].load(Ordering::Acquire) != hash {
+        return;
+    }
+    WATCH_SELECTOR[i].store(selector, Ordering::Release);
+    WATCH_FLAGS[i].store(flags, Ordering::Release);
+    WATCH_TIMES[i].fetch_add(1, Ordering::AcqRel);
+    // Never wait in the game's thread: a missed note is taken next time.
+    if let Ok(mut g) = WATCH_WORDS.try_lock() {
+        let map = g.get_or_insert_with(HashMap::new);
+        match words {
+            Some(w) => {
+                if map.len() < MOST_WATCHED * 2 || map.contains_key(&hash) {
+                    map.insert(hash, w);
+                }
+            }
+            None => {
+                map.remove(&hash);
+            }
+        }
+    }
+}
+
 extern "system" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> usize {
-    asked(hash);
+    // SixM's own lookups are no evidence of what the game asks for.
+    let game = !OURS_ASKING.with(Cell::get);
+    let slot = if game { watched(hash) } else { None };
+    let research = game && RECORD.load(Ordering::Relaxed);
+    if game {
+        asked(hash);
+    }
+    // Read before the call: the lookup may write a table back through it.
+    let selector = if (slot.is_some() || research) && table != 0 { read_u64(table) } else { None };
     let i = hash.wrapping_sub(OURS_FIRST) as usize;
     if i < OURS_MOST && OUR_HASH[i].load(Ordering::Acquire) == hash {
         let e = OUR_ENTRY[i].load(Ordering::Acquire);
@@ -486,7 +743,16 @@ extern "system" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> 
     // SAFETY: set before the entry was changed.
     let go: extern "system" fn(usize, u32, u8, usize) -> usize =
         unsafe { std::mem::transmute(FIND_TRAMPOLINE.load(Ordering::Acquire)) };
-    go(table, hash, exact, found)
+    let e = go(table, hash, exact, found);
+    if let Some(selector) = selector {
+        if research {
+            count_selector(selector, exact != 0, hash);
+        }
+        if let Some(i) = slot {
+            note(i, hash, selector, exact != 0, found != 0, e);
+        }
+    }
+    e
 }
 
 /// The vtable's page (code and table) and the lookup's hook, once.
@@ -509,6 +775,7 @@ fn ours_ready(s: &mut State) -> Result<usize, String> {
         }
     }
     crate::entry_hook::flush(page, 64);
+    TITLE.store(base, Ordering::Release);
     let ready = crate::entry_hook::prepare(base, &[(&FIND_HOOK, on_find as *const () as usize)])?;
     FIND_TRAMPOLINE.store(ready.trampolines[0], Ordering::Release);
     let hooked = crate::entry_hook::commit(ready)?;
@@ -584,6 +851,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
         }
         ["asked", "on"] => {
             with(|s| ours_ready(s).map(|_| ()))?;
+            RECORD.store(true, Ordering::Release);
             for s in &ASKED {
                 s.store(0, Ordering::Release);
             }

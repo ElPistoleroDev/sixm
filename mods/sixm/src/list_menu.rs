@@ -97,7 +97,8 @@ fn with_entry<T>(label: u32, f: impl FnOnce(&AtomicUsize) -> T) -> Option<T> {
         let tl = text_lock(base);
         lock(tl);
         let mut selector = ANY_TABLE;
-        let entry = find(&mut selector, label, true, 0);
+        // SixM's own lookup: not one the game made (`gametext asked`).
+        let entry = crate::game_text::as_ours(|| find(&mut selector, label, true, 0));
         let out = if entry != 0 && entry % 8 == 0 {
             let vtable = *(entry as *const usize);
             let plain = vtable != 0 && *((vtable + 8) as *const usize) == base + GET_WORDS.rva;
