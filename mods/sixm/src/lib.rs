@@ -174,6 +174,7 @@ mod fx_trace;
 mod world_props;
 mod waypoint_probe;
 mod armour_probe;
+mod weapon_api;
 mod switch_fx;
 mod game_notice;
 mod unload_release;
@@ -388,6 +389,7 @@ fn main(m: Mod, provider: *const ()) {
         world_props::tick(&ticker);
         waypoint_probe::tick(&ticker);
         armour_probe::tick(&ticker);
+        weapon_api::tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -464,6 +466,7 @@ fn main(m: Mod, provider: *const ()) {
         world_props::stop(&unloader);
         waypoint_probe::stop();
         armour_probe::stop();
+        weapon_api::stop();
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);
@@ -723,6 +726,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "propshow" => world_props::command(m, true, &w.collect::<Vec<_>>()),
         "waypointprobe" => waypoint_probe::command(m, &w.collect::<Vec<_>>()),
         "armourprobe" => armour_probe::command(m, &w.collect::<Vec<_>>()),
+        "weaponprobe" => weapon_api::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),
         "fight" => combat::option(w.next(), w.next()),
         "puppets" => match w.next() {

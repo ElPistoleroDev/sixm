@@ -2733,6 +2733,50 @@ impl Runtime {
             let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
             Ok(crate::world_props::show(&mm, &owner, at, radius, model))
         })?;
+        // Our own character's weapons and ammo, as a server's inventory says.
+        let mm = m.clone();
+        vm.function("weapon", "give", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            crate::weapon_api::give(&mm, ped, w);
+            Ok(true)
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "has", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            Ok(game::player_ped(&mm).is_some_and(|ped| crate::weapon_api::has(&mm, ped, w)))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "ammo", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            Ok(game::player_ped(&mm).and_then(|ped| crate::weapon_api::ammo(&mm, ped, w)))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "set_ammo", move |_, (hex, amount): (String, f64)| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            if !amount.is_finite() || amount.fract() != 0.0 || !(0.0..=9999.0).contains(&amount) {
+                return Err(mlua::Error::runtime("weapon.set_ammo: 0 to 9999"));
+            }
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            Ok(crate::weapon_api::set_ammo(&mm, ped, w, amount as i32))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "remove", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok((false, Some("not in free roam or not alive".to_owned()))) };
+            Ok(match crate::weapon_api::remove(&mm, ped, w) {
+                Ok(done) => (done, None),
+                Err(why) => (false, Some(why.to_owned())),
+            })
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "remove_all", move |_, ()| {
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok((false, Some("not in free roam or not alive".to_owned()))) };
+            Ok(match crate::weapon_api::remove_all(&mm, ped) {
+                Ok(done) => (done, None),
+                Err(why) => (false, Some(why.to_owned())),
+            })
+        })?;
         // Our own character falls over and gets up after `ms`.
         let mm = m.clone();
         vm.function("health", "fall", move |_, ms: Option<f64>| {
