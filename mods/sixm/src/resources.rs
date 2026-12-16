@@ -219,6 +219,8 @@ struct Shared {
     /// What each other resource asked the map to show (`map.marks`), by
     /// resource name.
     map_marks: std::collections::BTreeMap<String, Vec<crate::race::Mark>>,
+    /// Each resource's static blips (`map.blips`), by resource name.
+    map_blips: std::collections::BTreeMap<String, Vec<crate::map_blips::Blip>>,
     /// The game's own icons each resource keeps off the map (`map.hide_icons`),
     /// by resource name.
     hidden_icons: BTreeMap<String, crate::map_icons::Want>,
@@ -355,6 +357,7 @@ impl Shared {
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
         self.map_marks.remove(owner);
+        self.map_blips.remove(owner);
         self.hidden_icons.remove(owner);
         crate::nameplates::set_labels(owner, None);
         crate::nameplates::show_own(owner, false);
@@ -559,6 +562,30 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
             sh.map_marks.remove(&owner);
         } else {
             sh.map_marks.insert(owner.clone(), marks);
+        }
+        Ok(true)
+    })
+}
+
+/// `map.blips(list)`: this resource's static blips, a list of
+/// `{x, y, z, label?, icon?}`. Nil or an empty list takes them off. All
+/// resources share the 1024 sixm makes. True when this build can draw them;
+/// false: show them another way.
+fn map_blips(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("map", "blips", move |_, list: Option<Table>| {
+        let blips = match list {
+            Some(l) => crate::map_blips::parse(&l)?,
+            None => Vec::new(),
+        };
+        if !supported {
+            return Ok(false);
+        }
+        let mut sh = shared.borrow_mut();
+        if blips.is_empty() {
+            sh.map_blips.remove(&owner);
+        } else {
+            sh.map_blips.insert(owner.clone(), blips);
         }
         Ok(true)
     })
@@ -878,6 +905,8 @@ struct Runtime {
     race_marks: crate::race::RaceMarks,
     /// The game's blips and checkpoints for `map.marks`, all resources together.
     map_marks: crate::race::RaceMarks,
+    /// The game's blips for `map.blips`, all resources together.
+    map_blips: crate::map_blips::MapBlips,
     /// The game's own icons kept off the map for `map.hide_icons`.
     map_icons: crate::map_icons::MapIcons,
     race_organizers: crate::race_organizers::Organizers,
@@ -1171,6 +1200,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
             let mine = crate::race::merged(&s.map_marks);
             rt.map_marks.tick(m, !mine.is_empty(), &mine);
+            let blips = crate::map_blips::merged(&s.map_blips);
+            crate::low_fps::span("map blips", || rt.map_blips.tick(m, &blips));
             let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Default::default() };
             crate::low_fps::span("map icons", || rt.map_icons.tick(hidden));
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
@@ -1341,6 +1372,7 @@ pub fn stop_all(m: &Mod) {
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
         rt.map_marks.clear(m);
+        rt.map_blips.clear(m);
         rt.map_icons.clear();
         rt.race_organizers.clear(m);
         rt.scene_peds.clear(m);
@@ -1381,7 +1413,7 @@ pub fn sweep_report(m: &Mod, radius: Option<f32>) -> String {
 
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
-    with_rt(|rt| format!("{} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))
+    with_rt(|rt| format!("{} | {} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.map_blips.report(), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))
 }
 
 pub fn report() -> String {
@@ -1737,6 +1769,7 @@ impl Runtime {
         }
         // Its map marks go with it; the next tick takes them off the map.
         s.map_marks.remove(name);
+        s.map_blips.remove(name);
         // And the game's icons it kept off it come back.
         s.hidden_icons.remove(name);
         // And its names for players: the normal nameplates come back.
@@ -2490,6 +2523,7 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        map_blips(vm, &self.shared, crate::map_blips::supported(m))?;
         let mm = m.clone();
         map_location(vm, crate::location::supported(m), move |at| {
             crate::location::look(&mm, at)

@@ -36,11 +36,11 @@ const STYLE_OBJECTIVE: u32 = 0x1857_A152;
 /// the chequered flag and the clock, as Gellhorn Raceway's), read off one
 /// in the blip pool (`blipstyle list`). The style alone draws a plain dot;
 /// the sprite gives the icon, and on the objective style it turns pink.
-const STYLE_RACE: u32 = 0xC277_C3A0;
+pub(crate) const STYLE_RACE: u32 = 0xC277_C3A0;
 const SPRITE_RACE: u32 = 0x7FEC_961B;
 /// `blip_style_store`: the style the game gives its own shops, and the one a
 /// script's icon is put on. Seen in the game with five icons, 2026-12-16.
-const STYLE_STORE: u32 = 0xFF09_764C;
+pub(crate) const STYLE_STORE: u32 = 0xFF09_764C;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
