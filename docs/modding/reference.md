@@ -125,7 +125,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `anim.stop` | `blend?` | Boolean: whether this resource had a clip asked for or running, which then ends (blend 0 to 10, default 1). | `anim.stop()` |
 | `anim.playing` | none | Boolean: this resource's clip is asked for or the game plays it. A stopped resource's clip ends with it. | `anim.playing()` |
 | `waypoint` | none | Three numbers x, y, z or nil if unavailable. Read only; map z is not ground. | `local x,y,z = waypoint()` |
-| `teleport.to` | `x, y, z, ground?` | Void. Request a move. Optional true ignores map height and requires a ground reading from above before landing. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z)` |
+| `teleport.to` | `x, y, z, ground?, opts?` | Void. Request a move. Optional true ignores map height and requires a ground reading from above before landing. `opts.direct` true: no sky camera for this move, whatever the player's `skycam` setting. The view holds still, then cuts to them once they stand there, and the waits end as soon as the ground is read (usually a few seconds; the same ground checks). With other players in the car only the view differs. Older games ignore `opts`. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z, true, {direct = true})` |
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
 | `teleport.sky_optional` | `may` | Void. Whether this player may turn the sky camera off with `skycam off` (otherwise it stays on); false again once off the server. The waypoint resource passes whether they are an admin. | `teleport.sky_optional(true)` |
 | `teleport.player` | `who` | Void. Go near a player, as `/tp who` does: a name start or `#id`. Errors if empty. | `teleport.player("#5")` |
@@ -577,7 +577,17 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetVehicleClass` | `v` | List estimate, unknown model 1, no model 0. | `GetVehicleClass(v)` |
 | `GetVehicleNumberPlateText` | `v` | Fixed empty string. | `GetVehicleNumberPlateText(v)` |
 | `GetVehicleNumberPlateTextIndex` | `v` | Fixed 0. | `GetVehicleNumberPlateTextIndex(v)` |
+| `GetVehicleFuelLevel` | `v` | Local resource value for a known car, starts at 100; returns 0 for an invalid handle. Not engine fuel. | `GetVehicleFuelLevel(v)` |
+| `SetVehicleFuelLevel` | `v, level` | Updates this resource's value, clamped to 0-100; no wire update or fuel consumption. | `SetVehicleFuelLevel(v, 42.5)` |
 | `IsVehiclePreviouslyOwnedByPlayer` | `v` | Fixed false. | `IsVehiclePreviouslyOwnedByPlayer(v)` |
+| `AddBlipForCoord` | `x, y, z` | Point marker; returns a resource-local handle or 0. | `AddBlipForCoord(1, 2, 3)` |
+| `AddBlipForRadius` | `x, y, z, radius` | Unsupported filled circle; returns 0, not a point substitute. | `AddBlipForRadius(1, 2, 3, 100)` |
+| `DoesBlipExist` | `id` | Checks a marker owned by this resource. | `DoesBlipExist(id)` |
+| `RemoveBlip` | `id` | Removes this resource's marker. Remaining markers go on stop. | `RemoveBlip(id)` |
+| `SetBlipScale` | `id, scale` | Title point-marker scale, from 0.1 to 4. | `SetBlipScale(id, 0.8)` |
+| `SetBlipSprite` | `id, sprite` | Only the known title race sprite hash is supported; GTA V sprite indices are not translated. | `SetBlipSprite(id, 0x7FEC961B)` |
+| `SetBlipColour` | `id, colour` | Unsupported colour table; no change. | `SetBlipColour(id, 1)` |
+| `SetBlipAlpha` | `id, alpha` | Unsupported transparency; no change. | `SetBlipAlpha(id, 128)` |
 | `IsPauseMenuActive` | none | Boolean title overlay state. | `IsPauseMenuActive()` |
 | `GetGamePool` | `name` | Handle list within 424 m for CVehicle or CPed. CObject and unknown pools empty. | `GetGamePool("CPed")` |
 | `FindFirstVehicle` | none | Snapshot cursor and first handle or 0. Object pool empty. | `FindFirstVehicle()` |
