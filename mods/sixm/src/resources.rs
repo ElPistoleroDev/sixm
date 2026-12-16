@@ -761,6 +761,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::player_alpha::release(name);
     crate::watch_cam::release(name);
     crate::screen_fx::release(name);
+    crate::world_props::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -777,6 +778,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::player_alpha::release(name);
     crate::watch_cam::release(name);
     crate::screen_fx::release(name);
+    crate::world_props::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -2719,6 +2721,17 @@ impl Runtime {
         vm.function("screen", "effect_stop", move |_, name: Option<String>| {
             let tag = name.map(|n| crate::screen_fx::tag(&n)).transpose().map_err(mlua::Error::runtime)?;
             Ok(crate::screen_fx::stop(&mm, &owner, tag))
+        })?;
+        // The map's own objects of one model near a place, hidden in this game.
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("props", "hide", move |_, (x, y, z, radius, model): (f32, f32, f32, f32, String)| {
+            let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
+            Ok(crate::world_props::hide(&mm, &owner, at, radius, model))
+        })?;
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("props", "show", move |_, (x, y, z, radius, model): (f32, f32, f32, f32, String)| {
+            let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
+            Ok(crate::world_props::show(&mm, &owner, at, radius, model))
         })?;
         // Our own character falls over and gets up after `ms`.
         let mm = m.clone();

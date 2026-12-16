@@ -171,6 +171,8 @@ mod player_alpha;
 mod watch_cam;
 mod screen_fx;
 mod fx_trace;
+mod world_props;
+mod waypoint_probe;
 mod switch_fx;
 mod game_notice;
 mod unload_release;
@@ -382,6 +384,8 @@ fn main(m: Mod, provider: *const ()) {
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
         watch_cam::tick(&ticker);
+        world_props::tick(&ticker);
+        waypoint_probe::tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -455,6 +459,8 @@ fn main(m: Mod, provider: *const ()) {
         watch_cam::stop(&unloader);
         player_alpha::stop(&unloader);
         screen_fx::stop_all(&unloader);
+        world_props::stop(&unloader);
+        waypoint_probe::stop();
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);
@@ -710,6 +716,9 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         }
         "skycam" => sky_cam::command(m, &w.collect::<Vec<_>>()),
         "killcam" => killer_cam::command(m, &w.collect::<Vec<_>>()),
+        "prophide" => world_props::command(m, false, &w.collect::<Vec<_>>()),
+        "propshow" => world_props::command(m, true, &w.collect::<Vec<_>>()),
+        "waypointprobe" => waypoint_probe::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),
         "fight" => combat::option(w.next(), w.next()),
         "puppets" => match w.next() {
