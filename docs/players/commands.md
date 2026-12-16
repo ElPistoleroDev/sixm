@@ -135,7 +135,7 @@ commands you don't understand.
 | `share` | `[model [metres]]` | Request a shared vehicle, normally 6 m ahead. |
 | `drop` | `object-id` | Ask to remove a shared object; only its owner may. |
 | `vehicles` | none | Inspect parked vehicle handling. |
-| `sweep` | `[radius]` | Whether the game's own vehicles are being taken away (with `ambient = false`, or in a race without traffic), what the last look took and why the others stayed. With a radius in metres, each vehicle within it, nearest first (up to 20): model, distance, speed, population type and what the sweep makes of it. |
+| `sweep` | `[radius]` | With `ambient = false`, or in a race without traffic: how many of the game's own vehicles came within 300 m in the last minute, and, after `clearing on`, what the last look took and why the others stayed. With a radius in metres, each vehicle within it, nearest first (up to 20): model, distance, speed, population type and what the sweep makes of it. |
 | `paint` | `[#player]` or `@object` | Read vehicle paint slots if supported. Defaults to your current vehicle. |
 | `npcs` | none | Report shared population state. |
 | `peds` | none | Inspect pedestrian handling. |
@@ -166,7 +166,8 @@ commands you don't understand.
 | `poses` | `[on/off]` | Report or switch pose handling. |
 | `npctasks` | `[on/off]` | Switch NPC copy walking tasks; no argument enables. |
 | `npcbare` | `[on/off]` | Switch NPC creation-only mode; no argument enables. |
-| `clearing` | `[on/off]` | Switch clearing of local people and cars; no argument enables. |
+| `clearing` | `[on/off]` | Without an argument, says what is cleared. `off` stops clearing local duplicates of shared people and cars. `on` also deletes the game's own people and vehicles within 50 m while `ambient = false` or in a race without traffic: off at first, because it crashed the game; for testing only. |
+| `popprobe` | `[status]`, `<frame/road/boats/trains/cops> on/off`, or `off` | For testing: switches natives that may stop the game making its own traffic and people, and counts how many new ones come within 300 m a minute for each setting (stand still). `off` puts all back and stops. Not checked in the game yet. |
 | `directcars` | `[on/off/test]` | Inspect or switch queued vehicle creation; test requests a car. |
 | `loopback` | `off` or `on [rtt-ms [offset-m [auto]]]` | Simulate a local copy as player 99. Bare command enables (300 ms, 25 m). |
 | `fakelook` | `[hex,hex,…]` | Override loopback clothing items; omit to clear. |

@@ -91,13 +91,37 @@ static TRAFFIC: AtomicBool = AtomicBool::new(true);
 /// charge (`mod sixm clearing off`), to tell its faults apart.
 static CLEARING: AtomicBool = AtomicBool::new(true);
 
+/// Whether the game's own people and vehicles are deleted where none should
+/// be (a server's `ambient = false`, a race without traffic). Off unless
+/// `mod sixm clearing on` asks for it, for testing: deleting them crashed
+/// the game (2026-12-16, twice, at the same place in the game, about a
+/// second after a clear, with the back-off in place). Off, the game is only
+/// asked for none (its population caps at 0) and what it makes anyway stays;
+/// `sweep` still counts how many it makes.
+static GAMES_OWN: AtomicBool = AtomicBool::new(false);
+
+/// `clearing on|off`: both kinds of clearing together.
 pub fn set_clearing(on: bool) -> String {
     CLEARING.store(on, Ordering::Relaxed);
-    format!("clearing our own people and cars: {on}")
+    GAMES_OWN.store(on, Ordering::Relaxed);
+    clearing_report()
+}
+
+pub fn clearing_report() -> String {
+    format!(
+        "clearing: duplicates of shared people and cars {}; the game's own with ambient off or in a race without traffic {} (off unless `clearing on`: deleting them crashed the game)",
+        if clearing() { "on" } else { "off" },
+        if deletes_games_own() { "on" } else { "off" }
+    )
 }
 
 pub fn clearing() -> bool {
     CLEARING.load(Ordering::Relaxed)
+}
+
+/// Whether the game's own people and vehicles may be deleted ([`GAMES_OWN`]).
+pub fn deletes_games_own() -> bool {
+    clearing() && GAMES_OWN.load(Ordering::Relaxed)
 }
 
 pub fn set_traffic(on: bool) {
