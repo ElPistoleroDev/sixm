@@ -793,7 +793,16 @@ fn solid(m: &Mod, ours: larp_mod_api::Guid, other: larp_mod_api::Guid) {
 /// own vehicles are cleared from a race with no traffic.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 const SWEEP_REACH: f32 = 300.0;
-const SWEEP_MOST: usize = 8;
+const SWEEP_MOST: usize = 4;
+/// The game made a model the sweep had just taken away again and again
+/// (2026-12-16: the same models 3 to 8 a second for 16 minutes, then the game
+/// crashed). Cleared this often within [`CHURN_WINDOW`], a model is left alone
+/// for [`MODEL_REST`]; that many of all kinds, the sweep rests for [`PAUSE`].
+const CHURN_WINDOW: Duration = Duration::from_secs(60);
+const MODEL_AGAIN: usize = 6;
+const MODEL_REST: Duration = Duration::from_secs(300);
+const RATE_MOST: usize = 120;
+const PAUSE: Duration = Duration::from_secs(120);
 
 /// Whether a vehicle of this population type is the game's own: a script's
 /// (a mod's, sixm's) or a player's reads 7 or more, and 0 is unknown.
@@ -843,6 +852,8 @@ pub(crate) enum Stay {
     Rider,
     /// Something could not be read.
     Unread,
+    /// Its model keeps coming back: left alone for a while.
+    Back,
 }
 
 impl Stay {
@@ -858,6 +869,7 @@ impl Stay {
             Self::Type => "type",
             Self::Rider => "rider",
             Self::Unread => "unread",
+            Self::Back => "comes back",
         }
     }
 }
@@ -874,6 +886,91 @@ fn stays_by_reads(mission: Option<bool>, population: Option<i32>, riders: Option
         (_, Some(false)) => Some(Stay::Rider),
         (_, None) => Some(Stay::Unread),
         (Some(false), Some(true)) => None,
+    }
+}
+
+/// How fast the game makes vehicles near the player and the sweep takes
+/// them, so that it backs off instead of deleting what the game keeps making.
+#[derive(Default)]
+pub(crate) struct Churn {
+    /// Each clear within the window, and its model.
+    clears: std::collections::VecDeque<(Instant, u64)>,
+    /// Vehicles within reach not there at the look before, by look.
+    news: std::collections::VecDeque<(Instant, u32)>,
+    seen: std::collections::HashSet<larp_mod_api::Guid>,
+    looked: bool,
+    /// Models left alone, until when.
+    resting: std::collections::BTreeMap<u64, Instant>,
+    paused_until: Option<Instant>,
+}
+
+impl Churn {
+    fn forget_old(&mut self, now: Instant) {
+        let old = |at: &Instant| now.saturating_duration_since(*at) >= CHURN_WINDOW;
+        while self.clears.front().is_some_and(|(at, _)| old(at)) {
+            self.clears.pop_front();
+        }
+        while self.news.front().is_some_and(|(at, _)| old(at)) {
+            self.news.pop_front();
+        }
+        self.resting.retain(|_, until| now < *until);
+        if self.paused_until.is_some_and(|until| now >= until) {
+            self.paused_until = None;
+        }
+    }
+
+    /// The vehicles within reach at a look: the new ones are counted from
+    /// the second look on.
+    fn look(&mut self, now: Instant, near: std::collections::HashSet<larp_mod_api::Guid>) {
+        let new = near.iter().filter(|g| !self.seen.contains(*g)).count() as u32;
+        if self.looked && new > 0 {
+            self.news.push_back((now, new));
+        }
+        self.looked = true;
+        self.seen = near;
+    }
+
+    fn paused(&self, now: Instant) -> Option<Duration> {
+        self.paused_until.map(|until| until.saturating_duration_since(now))
+    }
+
+    fn rests(&self, model: u64, now: Instant) -> bool {
+        self.resting.get(&model).is_some_and(|until| now < *until)
+    }
+
+    /// A clear of `model`; what to log once if the sweep backs off.
+    fn cleared(&mut self, now: Instant, model: u64) -> Vec<String> {
+        self.clears.push_back((now, model));
+        let mut said = Vec::new();
+        let again = self.clears.iter().filter(|(_, md)| *md == model).count();
+        if again >= MODEL_AGAIN && !self.rests(model, now) {
+            self.resting.insert(model, now + MODEL_REST);
+            said.push(format!(
+                "traffic: model {model:x} cleared {again} times in {} s, the game keeps making it: left alone for {} s",
+                CHURN_WINDOW.as_secs(), MODEL_REST.as_secs()
+            ));
+        }
+        if self.clears.len() >= RATE_MOST && self.paused_until.is_none() {
+            self.paused_until = Some(now + PAUSE);
+            said.push(format!(
+                "traffic: {} vehicles cleared in {} s, the game keeps making them: no clearing for {} s",
+                self.clears.len(), CHURN_WINDOW.as_secs(), PAUSE.as_secs()
+            ));
+        }
+        said
+    }
+
+    fn line(&self, now: Instant) -> String {
+        let made: u32 = self.news.iter().map(|(_, n)| n).sum();
+        let mut line = format!("last {} s: {made} new vehicles within {SWEEP_REACH:.0} m, {} cleared", CHURN_WINDOW.as_secs(), self.clears.len());
+        if let Some(left) = self.paused(now) {
+            line += &format!("; paused {} s more (too many came back)", left.as_secs());
+        }
+        if !self.resting.is_empty() {
+            let models: Vec<String> = self.resting.keys().map(|md| format!("{md:x}")).collect();
+            line += &format!("; left alone: {}", models.join(" "));
+        }
+        line
     }
 }
 
@@ -976,6 +1073,7 @@ pub(crate) struct RaceCar {
     /// Why the sweep is off, and its last look.
     sweep_off: Option<&'static str>,
     sweep_note: SweepNote,
+    churn: Churn,
     /// Ghost calls the game would not take, and the alpha last read back from
     /// a ghost (for the `blips` report).
     refused: u32,
@@ -1235,10 +1333,18 @@ impl RaceCar {
             .filter(|(far, _, _)| *far < SWEEP_REACH)
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.churn.forget_old(now);
+        self.churn.look(now, near.iter().map(|(_, g, _)| *g).collect());
         let mut note = SweepNote { at: Some(now), near: near.len(), ..SweepNote::default() };
+        if self.churn.paused(now).is_some() {
+            note.later = near.len();
+            self.sweep_note = note;
+            return;
+        }
         let mut cleared = Vec::new();
+        let mut said = Vec::new();
         for (_, g, at) in near {
-            if cleared.len() >= SWEEP_MOST {
+            if cleared.len() >= SWEEP_MOST || self.churn.paused(now).is_some() {
                 note.later += 1;
                 continue;
             }
@@ -1247,14 +1353,23 @@ impl RaceCar {
                 note.stay(why, population);
                 continue;
             }
+            let model = crate::world::model_of(m, g).unwrap_or(0);
+            if self.churn.rests(model, now) {
+                note.stay(Stay::Back, population);
+                continue;
+            }
             if riders {
                 crate::ambient_off::clear_riders(m, g, me);
             }
             crate::puppets::retire_car(m, g);
-            cleared.push(format!("{:x}/{}", crate::world::model_of(m, g).unwrap_or(0), population.unwrap_or(-1)));
+            said.extend(self.churn.cleared(now, model));
+            cleared.push(format!("{model:x}/{}", population.unwrap_or(-1)));
         }
         note.cleared = cleared.len();
         self.sweep_note = note;
+        for line in said {
+            m.log(&line);
+        }
         if !cleared.is_empty() {
             self.swept = self.swept.saturating_add(cleared.len() as u32);
             m.log(&format!("traffic: cleared {} of the game's vehicles (model/population: {})", cleared.len(), cleared.join(" ")));
@@ -1266,7 +1381,7 @@ impl RaceCar {
     fn stays(&self, m: &Mod, g: larp_mod_api::Guid, at: Vector3, me: larp_mod_api::Guid, mine: Option<larp_mod_api::Guid>) -> (Option<Stay>, Option<i32>) {
         let claim = if Some(g) == mine || Some(g) == self.kept {
             Some(Stay::Players)
-        } else if crate::puppets::retired(g) {
+        } else if crate::puppets::retired(g) || crate::world::delete_asked(g) {
             Some(Stay::Retired)
         } else if crate::objects::is_object(g) {
             Some(Stay::Shared)
@@ -1303,9 +1418,10 @@ impl RaceCar {
     pub(crate) fn sweep_report(&self, m: &Mod, radius: Option<f32>) -> String {
         let now = Instant::now();
         let mut out = format!(
-            "Ambient sweep: {} | {} | {} cleared since joining",
+            "Ambient sweep: {} | {} | {} | {} cleared since joining",
             self.sweep_off.map_or("on".to_owned(), |why| format!("off ({why})")),
             self.sweep_note.line(now),
+            self.churn.line(now),
             self.swept
         );
         let Some(radius) = radius else { return out };
@@ -1716,6 +1832,48 @@ mod tests {
         assert_eq!(stays_by_reads(Some(false), Some(0), Some(true)), Some(Stay::Type), "unknown");
         assert_eq!(stays_by_reads(Some(false), Some(6), Some(false)), Some(Stay::Rider), "a player or a copy aboard");
         assert_eq!(stays_by_reads(Some(false), Some(6), None), Some(Stay::Unread), "a seat not read");
+    }
+
+    #[test]
+    fn the_sweep_backs_off_a_model_the_game_keeps_making() {
+        let t = Instant::now();
+        let mut c = Churn::default();
+        for i in 0..MODEL_AGAIN - 1 {
+            assert!(c.cleared(t + Duration::from_secs(i as u64), 7).is_empty());
+        }
+        assert!(!c.rests(7, t));
+        let said = c.cleared(t + Duration::from_secs(10), 7);
+        assert_eq!(said.len(), 1, "said once");
+        assert!(c.rests(7, t + Duration::from_secs(10)));
+        assert!(!c.rests(8, t + Duration::from_secs(10)), "only that model");
+        assert!(c.cleared(t + Duration::from_secs(11), 7).is_empty(), "not said again");
+        assert!(!c.rests(7, t + Duration::from_secs(10) + MODEL_REST));
+        c.forget_old(t + CHURN_WINDOW + Duration::from_secs(20));
+        assert!(c.clears.is_empty(), "the window forgets");
+    }
+
+    #[test]
+    fn the_sweep_pauses_when_too_many_come_back() {
+        let t = Instant::now();
+        let mut c = Churn::default();
+        for i in 0..RATE_MOST - 1 {
+            c.cleared(t, i as u64);
+        }
+        assert_eq!(c.paused(t), None);
+        assert!(c.cleared(t, 9999).iter().any(|l| l.contains("no clearing")));
+        assert_eq!(c.paused(t), Some(PAUSE));
+        c.forget_old(t + PAUSE);
+        assert_eq!(c.paused(t + PAUSE), None, "resumes");
+    }
+
+    #[test]
+    fn new_vehicles_are_counted_from_the_second_look() {
+        let t = Instant::now();
+        let g = |low| larp_mod_api::Guid { low, high: 1 };
+        let mut c = Churn::default();
+        c.look(t, [g(1), g(2)].into_iter().collect());
+        c.look(t, [g(2), g(3), g(4)].into_iter().collect());
+        assert_eq!(c.line(t), "last 60 s: 2 new vehicles within 300 m, 0 cleared");
     }
 
     #[test]
