@@ -13,6 +13,8 @@ use crate::{net, objects, world};
 mod target;
 #[path = "tp_follow.rs"]
 mod follow;
+#[path = "tp_out.rs"]
+pub(crate) mod out;
 pub(crate) use target::{GROUP_SLOTS, STORY_HINT};
 
 /// How high above the ground the trip goes (m).

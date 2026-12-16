@@ -153,6 +153,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `takeoff.rs`: Airborne movement and send timing.
 - `testdata/`: Recorded driving trace fixture.
 - `tp.rs`: Teleport staging and visible state.
+- `tp_out.rs`: Putting the player out of a car the server removes.
 - `ui.rs`: egui frame coordination.
 - `ui/`: Console, settings and panel views.
 - `ui/browser.rs`: Browser and name prompt rendering.
