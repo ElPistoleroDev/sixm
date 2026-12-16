@@ -369,7 +369,7 @@ fn made_by_a_script(m: &Mod, g: Guid) -> bool {
 }
 
 /// Retire ambient people through the same bounded grace as streamed puppets.
-fn delete_ambient(m: &Mod, g: Guid) {
+pub(crate) fn delete_ambient(m: &Mod, g: Guid) {
     m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(g).bool(true).bool(true));
     puppets::retire(m, g);
 }
@@ -777,6 +777,10 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         return;
     }
     with(|s| s.scanned = Some(now));
+    // Before anyone is shared below, and alone too.
+    if view.world_now().is_some_and(|w| !w.ambient) {
+        crate::ambient_off::clear_people(m, player, here);
+    }
     // A third of the way between spots further each look.
     let turn = (start.elapsed().as_secs() % 3) as f32 / 3.0;
     let ours_at = |c: Vector3| authority(&players, [c.x, c.y, c.z]) == Some(me);

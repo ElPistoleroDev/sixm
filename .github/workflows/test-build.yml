@@ -37,7 +37,7 @@ jobs:
           Get-FileHash out/*.dll | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: sixm-gtalife-character-test
+          name: sixm-gtalife-npcs-test
           path: out
           retention-days: 14
           if-no-files-found: error
