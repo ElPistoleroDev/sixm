@@ -1,4 +1,5 @@
 //! Frame-local in-game nameplates. No host ABI changes or desktop overlay.
+use crate::ui::plates::{Face, Lettering};
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +84,8 @@ pub struct Label {
     /// Shown up to this far away, in metres.
     range: f32,
     through_walls: bool,
+    /// Its face, size and place over the head.
+    lettering: Lettering,
 }
 pub type Labels = BTreeMap<u32, Label>;
 
@@ -92,6 +95,10 @@ static LABELS: Mutex<Option<(String, Arc<Labels>)>> = Mutex::new(None);
 /// The most names set at once, and the longest one, in characters.
 const MAX_LABELS: usize = 1024;
 const MAX_LABEL_CHARS: usize = 64;
+/// The sizes a name may ask for, in points at 1080 lines.
+const LABEL_SIZES: RangeInclusive<f64> = 8.0..=48.0;
+/// How far a name may be moved down (or up), in points at 1080 lines.
+const MOST_OFFSET: f64 = 200.0;
 
 /// Reads `nameplates.set`'s list: `{{id, text, color = {r, g, b}, range?,
 /// through_walls?}, ...}`. Anything not right in it is an error.
@@ -157,11 +164,33 @@ fn label(entry: &mlua::Table) -> mlua::Result<(u32, Label)> {
         Value::Boolean(on) => on,
         _ => return Err(wrong("through_walls is true or false")),
     };
+    let face = match entry.get::<Value>("font")? {
+        Value::Nil => Face::Regular,
+        Value::String(s) if s.to_str().is_ok_and(|s| &*s == "regular") => Face::Regular,
+        Value::String(s) if s.to_str().is_ok_and(|s| &*s == "bold") => Face::Bold,
+        Value::String(s) if s.to_str().is_ok_and(|s| &*s == "narrow") => Face::Narrow,
+        _ => return Err(wrong("font is \"regular\", \"bold\" or \"narrow\"")),
+    };
+    let size = match entry.get::<Value>("size")? {
+        Value::Nil => 0,
+        v => number(v)
+            .filter(|n| LABEL_SIZES.contains(n))
+            .ok_or_else(|| wrong("size is 8 to 48 points"))?
+            .round() as u8,
+    };
+    let lower = match entry.get::<Value>("offset")? {
+        Value::Nil => 0,
+        v => number(v)
+            .filter(|n| (-MOST_OFFSET..=MOST_OFFSET).contains(n))
+            .ok_or_else(|| wrong("offset is -200 to 200 points"))?
+            .round() as i16,
+    };
     let label = Label {
         text: text.to_owned(),
         color,
         range,
         through_walls,
+        lettering: Lettering { face, size, lower },
     };
     Ok((id, label))
 }
@@ -917,6 +946,7 @@ pub(crate) fn draw(m: &Mod) {
                     voice: crate::ui::plates::Voice::Quiet,
                     tag: None,
                     plain: Some(l.color),
+                    lettering: l.lettering,
                 };
             }
             let (scale, opacity) = style(distance, range);
@@ -934,6 +964,7 @@ pub(crate) fn draw(m: &Mod) {
                 voice: voice_of(id),
                 tag: tag_of(id, name),
                 plain: None,
+                lettering: Lettering::default(),
             }
         })
         .collect();
@@ -1364,6 +1395,7 @@ mod tests {
             color: [255, 150, 0],
             range: 10.0,
             through_walls: true,
+            lettering: Lettering::default(),
         };
         assert_eq!(labels[&5], zoe);
         let bo = &labels[&u32::MAX];
@@ -1410,6 +1442,15 @@ mod tests {
             "e.range = 1/0",
             "e.range = 'far'",
             "e.through_walls = 1",
+            "e.font = 'comic'",
+            "e.font = 4",
+            "e.size = 7",
+            "e.size = 49",
+            "e.size = 0/0",
+            "e.size = '20'",
+            "e.offset = 201",
+            "e.offset = -201",
+            "e.offset = 1/0",
         ] {
             assert!(entry(bad).is_err(), "{bad}");
         }
@@ -1420,6 +1461,36 @@ mod tests {
         ] {
             assert!(read(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_name_may_ask_for_its_face_size_and_place() {
+        let labels = read(
+            r#"{
+                {id = 1, text = "Ann", color = {1, 2, 3}, font = "narrow", size = 22.4, offset = -12},
+                {id = 2, text = "Bo", color = {1, 2, 3}, font = "bold", offset = 200},
+                {id = 3, text = "Cy", color = {1, 2, 3}, font = "regular", size = 48},
+            }"#,
+        )
+        .unwrap();
+        let lettering = |id: u32| labels[&id].lettering;
+        assert_eq!(
+            lettering(1),
+            Lettering {
+                face: Face::Narrow,
+                size: 22,
+                lower: -12
+            }
+        );
+        assert_eq!(
+            lettering(2),
+            Lettering {
+                face: Face::Bold,
+                size: 0,
+                lower: 200
+            }
+        );
+        assert_eq!((lettering(3).face, lettering(3).size), (Face::Regular, 48));
     }
 
     #[test]
