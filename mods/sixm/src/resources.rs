@@ -219,9 +219,9 @@ struct Shared {
     /// What each other resource asked the map to show (`map.marks`), by
     /// resource name.
     map_marks: std::collections::BTreeMap<String, Vec<crate::race::Mark>>,
-    /// The sprites of the game's own icons each resource keeps off the map
-    /// (`map.hide_icons`), by resource name.
-    hidden_icons: BTreeMap<String, Vec<u32>>,
+    /// The game's own icons each resource keeps off the map (`map.hide_icons`),
+    /// by resource name.
+    hidden_icons: BTreeMap<String, crate::map_icons::Want>,
     /// The organizers the race resource asked for (`race.organizers`).
     race_organizers: Vec<crate::race_organizers::Want>,
     /// The words of the game's interaction on each organizer
@@ -587,41 +587,47 @@ fn map_location(
 }
 
 /// `map.hide_icons(list)`: the game's own map icons this resource keeps off
-/// the map, by their sprites (a name or a `0x` hash, as a mark's `icon`). Nil
-/// or an empty list gives them back. True when this build can; false: the
-/// icons stay (also in story mode).
+/// the map, by their sprites (a name or a `0x` hash, as a mark's `icon`), or
+/// `"all"` of them. Nil or an empty list gives them back. True when this build
+/// can; false: the icons stay (also in story mode).
 fn hide_icons(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+    use crate::map_icons::{MAX_SPRITES, Want};
     let (shared, owner) = (shared.clone(), vm.name().to_owned());
-    vm.function("map", "hide_icons", move |_, list: Option<Vec<String>>| {
-        let list = list.unwrap_or_default();
-        if list.len() > crate::map_icons::MAX_SPRITES {
-            let most = crate::map_icons::MAX_SPRITES;
-            return Err(mlua::Error::runtime(format!("map.hide_icons: at most {most} icons")));
-        }
-        let sprites = list
-            .iter()
-            .map(|s| crate::race::icon(s))
-            .collect::<Result<Vec<u32>, String>>()
-            .map_err(mlua::Error::runtime)?;
+    vm.function("map", "hide_icons", move |_, list: Value| {
+        let want = match list {
+            Value::Nil => Want::default(),
+            Value::String(s) if s.to_str().is_ok_and(|s| &*s == "all") => Want::all(),
+            Value::Table(t) => {
+                if t.raw_len() > MAX_SPRITES {
+                    return Err(mlua::Error::runtime(format!("map.hide_icons: at most {MAX_SPRITES} icons")));
+                }
+                let names = t.sequence_values::<String>().collect::<mlua::Result<Vec<String>>>()?;
+                let sprites = names
+                    .iter()
+                    .map(|s| crate::race::icon(s))
+                    .collect::<Result<Vec<u32>, String>>()
+                    .map_err(mlua::Error::runtime)?;
+                Want::sprites(sprites)
+            }
+            _ => return Err(mlua::Error::runtime("map.hide_icons: a list of icons, \"all\" or nil")),
+        };
         if !supported {
             return Ok(false);
         }
         let mut sh = shared.borrow_mut();
-        if sprites.is_empty() {
+        if want.is_empty() {
             sh.hidden_icons.remove(&owner);
         } else {
-            sh.hidden_icons.insert(owner.clone(), sprites);
+            sh.hidden_icons.insert(owner.clone(), want);
         }
         Ok(true)
     })
 }
 
-/// Every resource's `map.hide_icons` together, each sprite once, in order.
-fn icons_to_hide(by_resource: &BTreeMap<String, Vec<u32>>) -> Vec<u32> {
-    let mut all: Vec<u32> = by_resource.values().flatten().copied().collect();
-    all.sort_unstable();
-    all.dedup();
-    all
+/// Every resource's `map.hide_icons` together: all if one asked for all,
+/// otherwise each sprite once, in order.
+fn icons_to_hide(by_resource: &BTreeMap<String, crate::map_icons::Want>) -> crate::map_icons::Want {
+    by_resource.values().fold(crate::map_icons::Want::default(), |all, one| all.join(one))
 }
 
 /// `nameplates.set(list)`: this resource's names for other players, in place
@@ -1132,7 +1138,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
             let mine = crate::race::merged(&s.map_marks);
             rt.map_marks.tick(m, !mine.is_empty(), &mine);
-            let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Vec::new() };
+            let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Default::default() };
             crate::low_fps::span("map icons", || rt.map_icons.tick(hidden));
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
         }
@@ -3783,13 +3789,20 @@ mod input_tests {
         a.load("a", r#"assert(map.hide_icons({"0x2", "blip_store_gun"}) == true)"#).unwrap();
         b.load("b", r#"assert(map.hide_icons({"0x2", "0x1"}) == true)"#).unwrap();
         let gun = crate::script_markers::joaat("blip_store_gun");
-        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons), [1, 2, gun]);
+        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons).sprites, [1, 2, gun]);
         // A bad list changes nothing.
         assert!(a.load("bad", r#"map.hide_icons({""})"#).is_err());
         assert!(a.load("many", r#"map.hide_icons(table.create(33, "0x3"))"#).is_err());
-        assert_eq!(shared.borrow().hidden_icons["rp"], [2, gun]);
+        assert!(a.load("word", r#"map.hide_icons("shops")"#).is_err());
+        assert!(a.load("number", r#"map.hide_icons(3)"#).is_err());
+        assert_eq!(shared.borrow().hidden_icons["rp"].sprites, [2, gun]);
+        // "all" covers every other resource's list, and goes back to them.
+        a.load("all", r#"assert(map.hide_icons("all") == true)"#).unwrap();
+        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons), crate::map_icons::Want::all());
         a.load("back", "map.hide_icons(nil)").unwrap();
-        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons), [1, 2]);
+        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons).sprites, [1, 2]);
+        assert!(!icons_to_hide(&shared.borrow().hidden_icons).all);
+        b.load("empty", "map.hide_icons({})").unwrap();
         shared.borrow_mut().release_failed_start("shops");
         assert!(shared.borrow().hidden_icons.is_empty());
     }
@@ -3800,6 +3813,7 @@ mod input_tests {
         let vm = Vm::new("rp", Limits::CLIENT, |_| {}).unwrap();
         hide_icons(&vm, &shared, false).unwrap();
         vm.load("a", r#"assert(map.hide_icons({"0x2"}) == false)"#).unwrap();
+        vm.load("all", r#"assert(map.hide_icons("all") == false)"#).unwrap();
         assert!(shared.borrow().hidden_icons.is_empty());
     }
 
