@@ -276,6 +276,11 @@ pub fn tick() {
     });
 }
 
+/// Whether [`get`] can read texts in this build of the game.
+pub fn readable() -> bool {
+    with(|s| base(s).is_ok())
+}
+
 /// The words the game shows for `label` now (ours, if set).
 pub fn get(label: u32) -> Option<String> {
     with(|s| {
