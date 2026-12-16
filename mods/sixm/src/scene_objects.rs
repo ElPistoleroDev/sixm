@@ -241,3 +241,79 @@ pub fn report() -> String {
     let failed = all.iter().filter(|p| matches!(p.stage, Stage::Failed(_))).count();
     format!("scene objects: {} asked, {here} here, {failed} failed, {} leaving", all.len(), s.leaving.len())
 }
+
+/// What a placed person wears (`scene.peds`' `look`, as `player_look` gives
+/// it): kept here once, by a key the person's [`crate::race_organizers::Want`]
+/// carries.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub model: u64,
+    pub items: Vec<u32>,
+    pub variants: Vec<(u32, u32)>,
+}
+
+const MOST_LOOKS: usize = 128;
+const MOST_ITEMS: usize = 64;
+
+static LOOKS: Mutex<Vec<(u64, std::sync::Arc<Look>)>> = Mutex::new(Vec::new());
+
+fn hex32(v: Value, what: &str) -> mlua::Result<u32> {
+    match v {
+        Value::String(s) => {
+            let s = s.to_str()?;
+            u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|_| mlua::Error::runtime(format!("scene.peds: {what} {s} is not hex")))
+        }
+        _ => Err(mlua::Error::runtime(format!("scene.peds: {what} is a hex string"))),
+    }
+}
+
+/// `{model?, items = {"hex", ...}, variants = {{"hex", "hex"}, ...}}`: kept,
+/// and its key. `model` falls back to `fallback`.
+pub fn look(t: &Table, fallback: Option<u64>) -> mlua::Result<(u64, u64)> {
+    let model = match t.get::<Value>("model")? {
+        Value::String(s) => {
+            let s = s.to_str()?;
+            u64::from_str_radix(s.trim_start_matches("0x"), 16).ok().filter(|v| *v != 0)
+                .ok_or_else(|| mlua::Error::runtime(format!("scene.peds: look model {s} is not a hex hash")))?
+        }
+        Value::Nil => fallback.ok_or_else(|| mlua::Error::runtime("scene.peds: a look needs a model"))?,
+        _ => return Err(mlua::Error::runtime("scene.peds: a look's model is a hex string")),
+    };
+    let mut items = Vec::new();
+    if let Some(list) = t.get::<Option<Table>>("items")? {
+        for v in list.sequence_values::<Value>() {
+            if items.len() < MOST_ITEMS {
+                items.push(hex32(v?, "item")?);
+            }
+        }
+    }
+    let mut variants = Vec::new();
+    if let Some(list) = t.get::<Option<Table>>("variants")? {
+        for pair in list.sequence_values::<Table>() {
+            let pair = pair?;
+            if variants.len() < MOST_ITEMS {
+                variants.push((hex32(pair.get::<Value>(1)?, "variant")?, hex32(pair.get::<Value>(2)?, "variant")?));
+            }
+        }
+    }
+    let look = Look { model, items, variants };
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    look.hash(&mut h);
+    let key = h.finish();
+    let mut all = LOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = all.iter().position(|(k, _)| *k == key) {
+        let kept = all.remove(at);
+        all.push(kept);
+    } else {
+        if all.len() >= MOST_LOOKS {
+            all.remove(0);
+        }
+        all.push((key, std::sync::Arc::new(look)));
+    }
+    Ok((model, key))
+}
+
+pub fn look_of(key: u64) -> Option<std::sync::Arc<Look>> {
+    LOOKS.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key).map(|(_, l)| l.clone())
+}

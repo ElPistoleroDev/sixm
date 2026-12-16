@@ -1003,6 +1003,25 @@ impl Host {
             }
             None => Ok(Value::Nil),
         })?;
+        // What a player wears, to dress a person placed with `scene.peds`.
+        let h = self.handle.clone();
+        vm.function("", "player_look", move |lua, id: u32| match h.look(id) {
+            Some((state_model, items, variants)) => {
+                let model = variants.as_ref().map(|v| v.model).filter(|m| *m != 0).unwrap_or(state_model);
+                let mut j = serde_json::json!({
+                    "items": items.iter().map(|i| format!("{i:08x}")).collect::<Vec<_>>(),
+                    "variants": variants.as_ref().map(|v| v.pairs.iter().map(|(a, b)| vec![format!("{a:08x}"), format!("{b:08x}")]).collect::<Vec<_>>()).unwrap_or_default(),
+                });
+                if model != 0 {
+                    j["model"] = Json::String(format!("{model:016x}"));
+                }
+                if let Some(p) = variants.as_ref().and_then(|v| v.preset) {
+                    j["preset"] = Json::String(format!("{p:08x}"));
+                }
+                sixm_script::to_lua(lua, &j)
+            }
+            None => Ok(Value::Nil),
+        })?;
         let h = self.handle.clone();
         vm.function("", "notice", move |_, (id, text): (u32, String)| {
             h.notice(id, &text);
