@@ -1,6 +1,6 @@
-//! Keeps kinds of the game's own map icons off this player's map, for a
-//! client script (`map.hide_icons`): online only, until the resource gives
-//! them back or stops.
+//! Keeps kinds of the game's own map icons, or all of them, off this
+//! player's map, for a client script (`map.hide_icons`): online only, until
+//! the resource gives them back or stops.
 //!
 //! A kind is the picture: the sprite on the blip (+128h, its hash at +8). The
 //! style is no key: the game puts one on different places
@@ -14,9 +14,12 @@
 //! cleared, and those blips are marked for removal.
 //!
 //! An id can have several blips with different pictures. Such an id is left
-//! alone, or its other icons would go too. Left alone as well: an icon no
+//! alone, or its other icons would go too (with all of them asked for, there
+//! is no other picture). Left alone as well: an icon no
 //! record has the id of (so not one of these), a blip sixm made for itself or a
-//! script, the player's own, and one the player's waypoint seems to be on.
+//! script, the player's own, one the player's waypoint seems to be on, and the
+//! story's mission markers, which `roam` hides itself. So "all" is every icon
+//! of the title's map-icon records, and nothing a script or sixm made.
 //!
 //! The pool is read [`STEP`] slots a frame and the records once a pass, at
 //! most once a second. Layouts are one build's: nothing is done on another.
@@ -45,6 +48,38 @@ const APPLIED_AT: usize = 0x48;
 const SPRITE_AT: usize = 0x128;
 const HANDLE_AT: usize = 0x140;
 const INDEX_AT: usize = 0x144;
+
+/// What to keep off the map: every icon of the game's, or these pictures.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Want {
+    pub(crate) all: bool,
+    /// Sprite hashes, sorted, each once (none when `all`).
+    pub(crate) sprites: Vec<u32>,
+}
+
+impl Want {
+    pub(crate) fn all() -> Self {
+        Self { all: true, sprites: Vec::new() }
+    }
+
+    pub(crate) fn sprites(mut sprites: Vec<u32>) -> Self {
+        sprites.sort_unstable();
+        sprites.dedup();
+        Self { all: false, sprites }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.all && self.sprites.is_empty()
+    }
+
+    /// Together with another resource's.
+    pub(crate) fn join(self, other: &Self) -> Self {
+        if self.all || other.all {
+            return Self::all();
+        }
+        Self::sprites(self.sprites.into_iter().chain(other.sprites.iter().copied()).collect())
+    }
+}
 
 /// Handles of the blips sixm made, for itself or a script.
 static MADE: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
@@ -151,7 +186,7 @@ enum Look {
 }
 
 /// What the blip at `at` is, and the id it shares with its record.
-fn look(at: usize, handle: i32, want: &[u32], made: &HashSet<i32>) -> Option<(u32, Look)> {
+fn look(at: usize, handle: i32, want: &Want, made: &HashSet<i32>) -> Option<(u32, Look)> {
     let id: u32 = read(at + title::BLIP_MARKER_AT);
     if id == 0 {
         return None;
@@ -160,7 +195,7 @@ fn look(at: usize, handle: i32, want: &[u32], made: &HashSet<i32>) -> Option<(u3
         return Some((id, Look::Kept));
     }
     let sprite: usize = read(at + SPRITE_AT);
-    if sprite == 0 || !want.contains(&word(sprite + 8)) {
+    if !want.all && (sprite == 0 || !want.sprites.contains(&word(sprite + 8))) {
         return Some((id, Look::Other));
     }
     let applied: usize = read(at + APPLIED_AT);
@@ -187,8 +222,8 @@ fn records(lists: &[(usize, usize); 2], mut f: impl FnMut(usize, u32)) {
 
 #[derive(Default)]
 pub(crate) struct MapIcons {
-    /// The sprites to hide, of all resources.
-    want: Vec<u32>,
+    /// What to hide, of all resources.
+    want: Want,
     /// The next slot to read, and when the last pass ended.
     at: usize,
     passed: Option<Instant>,
@@ -208,8 +243,8 @@ pub(crate) struct MapIcons {
 }
 
 impl MapIcons {
-    /// Each frame: `want` are the sprites to hide now (none: all come back).
-    pub(crate) fn tick(&mut self, want: Vec<u32>) {
+    /// Each frame: what to hide now (nothing: all come back).
+    pub(crate) fn tick(&mut self, want: Want) {
         if want != self.want {
             self.clear();
             self.want = want;
@@ -236,8 +271,8 @@ impl MapIcons {
 
     pub(crate) fn report(&self) -> String {
         format!(
-            "Map icons: {} kinds to hide | {} ids hidden ({} records) | {} blips taken off | {} ids left alone (other icons share them)",
-            self.want.len(),
+            "Map icons: {} to hide | {} ids hidden ({} records) | {} blips taken off | {} ids left alone (other icons share them)",
+            if self.want.all { "all".to_owned() } else { format!("{} kinds", self.want.sprites.len()) },
             self.hidden.len(),
             self.were.len(),
             self.blips,
@@ -449,7 +484,7 @@ mod tests {
     }
 
     fn hiding(want: &[u32]) -> MapIcons {
-        MapIcons { want: want.to_vec(), ..MapIcons::default() }
+        MapIcons { want: Want::sprites(want.to_vec()), ..MapIcons::default() }
     }
 
     #[test]
@@ -500,7 +535,7 @@ mod tests {
         let pool = Pool::open(g.places().pool).unwrap();
         let looks = |i: usize, made: &HashSet<i32>| {
             let (at, h) = pool.blip(i).unwrap();
-            look(at, h, &[ROOSTER], made)
+            look(at, h, &Want::sprites(vec![ROOSTER]), made)
         };
         assert_eq!(looks(2, &made), Some((PLAYER, Look::Kept)));
         assert_eq!(looks(3, &made), None);
@@ -516,6 +551,42 @@ mod tests {
         assert!((0..4).all(|r| g.shown(r) == 0x0101));
         made.clear();
         assert_eq!(looks(7, &made), Some((12, Look::Listed)));
+    }
+
+    #[test]
+    fn all_takes_every_records_icon_and_leaves_the_rest() {
+        let blips = [
+            (1, 10, ROOSTER, 0),
+            (2, 11, FOOD, 0),
+            (3, 11, ROOSTER, 0),            // one id, two pictures: both go
+            (4, 12, 0, 0),                  // no picture read: still the game's
+            (5, PLAYER, 0, 0),
+            (6, 13, FOOD, 0),               // no record: a script's
+            (7, 14, FOOD, WAYPOINT_ON_IT),
+            (9, 0x03DA_4607, FOOD, 0),      // `roam` hides that one
+        ];
+        let g = Game::new(16, &blips, &[10, 11, 12, PLAYER, 14, 15, 0x03DA_4607]);
+        let pool = Pool::open(g.places().pool).unwrap();
+        let (at, h) = pool.blip(2).unwrap();
+        let ours = HashSet::from([h]);
+        assert_eq!(look(at, h, &Want::all(), &ours), Some((11, Look::Kept)), "sixm's own");
+        let mut icons = MapIcons { want: Want::all(), ..MapIcons::default() };
+        g.pass(&mut icons);
+        assert!([1, 2, 3, 4].iter().all(|&i| g.removed(i)));
+        assert!([5, 6, 7, 9].iter().all(|&i| !g.removed(i)));
+        assert_eq!((0..7).map(|r| g.shown(r)).collect::<Vec<_>>(), [0, 0, 0, 0x0101, 0x0101, 0x0101, 0x0101]);
+        assert!(icons.mixed.is_empty());
+        icons.give_back(&g.places(), |_| true);
+        assert!((0..7).all(|r| g.shown(r) == 0x0101));
+    }
+
+    #[test]
+    fn wants_join_and_all_wins() {
+        let a = Want::sprites(vec![3, 1, 3]);
+        assert_eq!(a.sprites, [1, 3]);
+        assert_eq!(a.clone().join(&Want::sprites(vec![2])).sprites, [1, 2, 3]);
+        assert_eq!(a.join(&Want::all()), Want::all());
+        assert!(Want::default().is_empty() && !Want::all().is_empty());
     }
 
     #[test]

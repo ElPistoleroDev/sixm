@@ -130,7 +130,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `model_swap.rs`: Remote character model transitions.
 - `nameplates.rs`: Who gets a name over their head, and a resource's own names (`nameplates.set`); drawn by `ui/plates.rs`.
 - `native_guards.rs`: Build-specific native guards.
-- `map_icons.rs`: Kinds of the game's own map icons kept off the map for `map.hide_icons`.
+- `map_icons.rs`: Kinds of the game's own map icons, or all of them, kept off the map for `map.hide_icons`.
 - `net.rs`: Network tick, joining and local state sampling.
 - `npcs.rs`: Shared ambient population.
 - `nui.rs`: Browser resource lifetimes and focus.
