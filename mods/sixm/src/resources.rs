@@ -2769,6 +2769,24 @@ impl Runtime {
             crate::scene_objects::set(&owner, want);
             Ok(true)
         })?;
+        // Which of this resource's objects is in the middle of the screen.
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("scene", "object_at", move |lua, (reach, width): (Option<f64>, Option<f64>)| {
+            use crate::scene_objects as so;
+            let reach = so::parse_range(reach, so::REACH, 1.0, so::REACH_MAX, "reach").map_err(mlua::Error::runtime)?;
+            let width = so::parse_range(width, so::WIDTH, 0.1, so::WIDTH_MAX, "width").map_err(mlua::Error::runtime)?;
+            let Some(found) = so::object_at(&mm, &owner, reach, width) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("index", found.index + 1)?;
+            t.set("id", found.want.id)?;
+            t.set("x", found.want.at[0])?;
+            t.set("y", found.want.at[1])?;
+            t.set("z", found.want.at[2])?;
+            t.set("model", format!("{:016x}", found.want.model))?;
+            Ok(Some(t))
+        })?;
         let (owner, shared, supported) = (b.name.clone(), self.shared.clone(), crate::race::supported(m));
         vm.function("scene", "peds", move |_, list: Option<Table>| {
             let want = match list {
