@@ -41,7 +41,7 @@ const SHOWS: usize = 0x506_9831;
 const SHOWED_BEFORE: usize = 0x506_98B9;
 const NEXT: usize = 0x506_9817;
 /// The crash camera's hash, the first word of its context's settings.
-const CRASH: u32 = 0x8EDA_EADB;
+pub(crate) const CRASH: u32 = 0x8EDA_EADB;
 
 /// In the hook's page: frames the crash camera was kept off, then the byte
 /// that says to keep it off.
@@ -204,6 +204,16 @@ fn hook(at: usize, back: Back) -> Result<(usize, bool), String> {
         // title doesn't run it. Its byte is 0, so it changes nothing then.
         _ => Err(put),
     }
+}
+
+/// The title's base, if this is the build these addresses are for: the
+/// director's test is there, or this module's hook, which only goes in over
+/// it. Only reads.
+pub(crate) fn confirmed() -> Option<usize> {
+    let base = base()?;
+    let mut code = [0u8; TEST_EXPECT.len()];
+    let test = crate::pool::copy(base + TEST_AT, &mut code) && code == TEST_EXPECT;
+    (test || ours(base + TEST_AT, backs(base)).is_some()).then_some(base)
 }
 
 /// Puts the hook in, once, on this build of the title only.
