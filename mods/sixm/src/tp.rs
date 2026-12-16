@@ -624,11 +624,37 @@ pub(crate) fn ask_ground(x: f32, y: f32, direct: bool, from: &str) {
     *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, 0.), true, direct, from.to_owned()));
 }
 
+/// Which way to face once the asked place is reached (`teleport.to`'s
+/// `opts.heading`, degrees) and when it was asked; nil for no turn.
+static FACE: Mutex<Option<(f32, Instant)>> = Mutex::new(None);
+/// How long an asked heading waits for its move to end.
+const FACE_FOR: Duration = Duration::from_secs(30);
+
+/// Asks for a heading with the place just asked for, or none.
+pub(crate) fn ask_face(degrees: Option<f32>) {
+    *FACE.lock().unwrap_or_else(PoisonError::into_inner) = degrees.map(|d| (d, Instant::now()));
+}
+
+/// Turns the player on foot to the asked heading once no move is asked or
+/// under way. Not on time, or in a car: dropped.
+fn face(m: &Mod) {
+    if PLACE.lock().unwrap_or_else(PoisonError::into_inner).is_some() { return; }
+    let Some((degrees, since)) = FACE.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+    if since.elapsed() >= FACE_FOR { return; }
+    let Some(me) = game::player_ped(m) else { return };
+    if game::in_any_vehicle(m, me) == Some(false) {
+        let _ = world::set_heading(m, me, degrees);
+    }
+}
+
 /// Drops a place `from` asked for that has not started yet: a race's move
 /// to the grid once the racer has left it, or its script stopped.
 pub(crate) fn drop_asked(from: &str) {
     let mut place = PLACE.lock().unwrap_or_else(PoisonError::into_inner);
-    if place.as_ref().is_some_and(|p| p.3 == from) { *place = None; }
+    if place.as_ref().is_some_and(|p| p.3 == from) {
+        *place = None;
+        *FACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// The ground below something at height `z` that reads `height` above it.
@@ -792,9 +818,10 @@ pub fn tick(m: &Mod) {
         return;
     }
     // No net::view under HELD. The net tick takes the locks the other way.
-    let Some(mut h) = *held() else { return };
+    let Some(mut h) = *held() else { face(m); return };
     let keep = advance(m, &mut h);
     *held() = keep.then_some(h);
+    if !keep { face(m); }
 }
 
 fn valid(m: &Mod, h: &Held) -> bool {
@@ -1139,6 +1166,7 @@ fn cancel(m: &Mod, unloading: bool) {
     *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *FACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     let Some(mut h) = held().take() else { return };
     // At unload a verified, already-loaded landing is preferable to
     // starting another stream with no subsequent tick to complete it.
