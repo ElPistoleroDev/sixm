@@ -702,6 +702,7 @@ pub fn disconnect() -> bool {
     crate::rig::drive::session_end();
     // Leaving, or off to another server: no admin tag goes with us.
     crate::nameplates::clear_tags();
+    crate::nameplates::clear_labels();
     cancel_startup(&AUTOJOIN);
     *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
     crate::ride::clear_pending();
@@ -1121,6 +1122,7 @@ pub fn tick(m: &Mod) {
             // on Connected: the new server's own list may already be here.
             if matches!(e, Event::Disconnected(_) | Event::Refused(_)) {
                 crate::nameplates::clear_tags();
+                crate::nameplates::clear_labels();
             }
             #[cfg(windows)]
             if matches!(e, Event::Connected { .. } | Event::Disconnected(_) | Event::Refused(_)) { crate::rig::drive::session_end(); }

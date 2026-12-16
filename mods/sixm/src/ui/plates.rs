@@ -43,6 +43,9 @@ pub struct Plate {
     pub voice: Voice,
     /// An admin's tag, shown before the name.
     pub tag: Option<Tag>,
+    /// The name alone in this colour with a dark edge, no card, number or
+    /// anything else: a resource's name (`nameplates.set`).
+    pub plain: Option<[u8; 3]>,
 }
 
 /// An admin's tag, as the server's chat gives it: "[Admin]" in red.
@@ -79,6 +82,8 @@ const UNUSED: Duration = Duration::from_secs(5);
 /// At most this many pictures are kept, so the rest of the interface keeps
 /// most of the painter's 64 textures.
 const MOST: usize = 24;
+/// How thick a plain name's dark edge is, in points at scale 1.
+const EDGE: f32 = 1.0;
 /// Pixels of room around the card in its picture, for egui's soft edges.
 const ROOM: usize = 2;
 /// The card's shadow lies this many points below it.
@@ -127,6 +132,7 @@ struct Look {
     class: u8,
     voice: Voice,
     tag: Option<Tag>,
+    plain: Option<[u8; 3]>,
 }
 
 impl Look {
@@ -137,6 +143,7 @@ impl Look {
             class: class(p.scale),
             voice: p.voice,
             tag: p.tag.clone(),
+            plain: p.plain,
         }
     }
     fn scale(&self) -> f32 {
@@ -286,6 +293,39 @@ fn layout(
             Some(card)
         })
         .collect()
+}
+
+/// The shapes of a plain name in `color`, in the middle of `size`: its
+/// letters in black around, then in their colour.
+fn plain_shapes(
+    look: &Look,
+    size: egui::Vec2,
+    [r, g, b]: [u8; 3],
+    mut text: impl FnMut(String, FontId, Color32) -> Arc<Galley>,
+) -> Vec<Shape> {
+    let s = look.scale();
+    let middle = Rect::from_min_size(egui::Pos2::ZERO, size).center();
+    let around = [
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (-1.0, 0.0),
+        (1.0, 0.0),
+        (-1.0, 1.0),
+        (0.0, 1.0),
+        (1.0, 1.0),
+    ];
+    let edge = around.map(|(x, y)| (vec2(x, y) * EDGE * s, Color32::BLACK));
+    let mut out = Vec::new();
+    for (by, colour) in edge
+        .into_iter()
+        .chain([(egui::Vec2::ZERO, Color32::from_rgb(r, g, b))])
+    {
+        let galley = text(look.name.clone(), FontId::proportional(NAME * s), colour);
+        let at = egui::Align2::CENTER_CENTER.anchor_size(middle + by, galley.size());
+        out.push(Shape::galley(at.min, galley, colour));
+    }
+    out
 }
 
 /// The shapes of a plate with the look `look`, its card `size` with its
@@ -770,18 +810,27 @@ impl Pictures {
                 let tag = look.tag.as_ref().map_or(0.0, |t| {
                     width(layout(t.text.clone(), tag_font.clone(), Color32::WHITE)) + TAG_GAP * s
                 });
-                let name = width(layout(
+                let letters = layout(
                     look.name.clone(),
                     FontId::proportional(NAME * s),
                     Color32::WHITE,
-                ));
+                )
+                .size();
+                let name = letters.x;
                 let number = width(layout(
                     look.badge(),
                     FontId::proportional(BADGE * s),
                     Color32::WHITE,
                 ));
-                let (card, badge) = measure(s, tag + name, number, look.voice != Voice::Quiet);
-                let shapes = shapes(look, card, tag, name, badge, tag_font, layout)
+                let (card, shapes) = if let Some(color) = look.plain {
+                    let card = letters + egui::Vec2::splat(2.0 * EDGE * s);
+                    (card, plain_shapes(look, card, color, layout))
+                } else {
+                    let (card, badge) = measure(s, tag + name, number, look.voice != Voice::Quiet);
+                    let shapes = shapes(look, card, tag, name, badge, tag_font, layout);
+                    (card, shapes)
+                };
+                let shapes = shapes
                     .into_iter()
                     .map(|shape| ClippedShape {
                         clip_rect: Rect::EVERYTHING,
@@ -847,6 +896,7 @@ mod tests {
             armour: None,
             voice: Voice::Quiet,
             tag: None,
+            plain: None,
         }
     }
 
@@ -1122,6 +1172,40 @@ mod tests {
             .filter(|c| c.r() > 150 && c.g() < 100 && c.b() < 100)
             .count();
         assert!(red > 3, "tag letters: {red}");
+    }
+
+    #[test]
+    fn a_plain_name_has_no_card_only_letters_with_a_dark_edge() {
+        let mut pictures = Pictures::default();
+        let card = plate(0.3, 0.5, "Ann Doe", 7, 1.0);
+        let plain = Plate {
+            x: 0.7,
+            plain: Some([255, 0, 0]),
+            ..card.clone()
+        };
+        let (squares, textures) = drawn(&mut pictures, &[card.clone(), plain.clone()], 1.0);
+        assert_eq!(squares.len(), 2, "one square each, and no bars");
+        assert_eq!(textures.set.len(), 2, "a picture of its own");
+        let picture = |p: &Plate| &pictures.kept[&Look::of(p)];
+        assert!(picture(&plain).card.x < picture(&card).card.x, "no badge");
+        let image = &textures.set[&picture(&plain).texture];
+        let [w, h] = image.resolution();
+        let all: Vec<Color32> = (0..w)
+            .flat_map(|x| (0..h).map(move |y| (x, y)))
+            .map(|(x, y)| texel(image, x, y))
+            .collect();
+        let count = |f: fn(&Color32) -> bool| all.iter().filter(|c| f(c)).count();
+        assert!(count(|c| c.r() > 150 && c.g() < 40) > 10, "red letters");
+        assert!(count(|c| c.a() > 200 && c.r() < 40) > 10, "a dark edge");
+        assert!(count(|c| c.a() == 0) * 8 > all.len(), "clear around them");
+        assert_eq!(count(|c| c.g() > 60 || c.b() > 60), 0, "no bar or badge");
+        // Another colour is another picture.
+        let green = Plate {
+            plain: Some([0, 255, 0]),
+            ..plain.clone()
+        };
+        let (_, textures) = drawn(&mut pictures, &[green], 1.0);
+        assert_eq!(textures.set.len(), 1);
     }
 
     #[test]
