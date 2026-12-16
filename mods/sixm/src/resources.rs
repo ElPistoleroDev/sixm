@@ -555,9 +555,35 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
     })
 }
 
+/// `map.location(x?, y?, z?)`: the names the game gives a place, or where
+/// our own ped is: `{street, cross}`, `cross` another street close by
+/// (usually the one that crosses), nil where it has none. Read only.
+/// False when this build can't read them, or there is no ped yet.
+fn map_location(
+    vm: &Vm,
+    supported: bool,
+    look: impl Fn(Option<Vector3>) -> Option<crate::location::Names> + 'static,
+) -> Result<(), String> {
+    vm.function(
+        "map",
+        "location",
+        move |lua, at: (Option<f64>, Option<f64>, Option<f64>)| {
+            let at = point("map.location", at.0, at.1, at.2).map_err(mlua::Error::runtime)?;
+            let Some(names) = supported.then(|| look(at)).flatten() else {
+                return Ok(Value::Boolean(false));
+            };
+            let out = lua.create_table()?;
+            out.set("street", names.street)?;
+            out.set("cross", names.cross)?;
+            Ok(Value::Table(out))
+        },
+    )
+}
+
 /// The most `health.set` takes before the ped's own maximum caps it.
 const HEALTH_LIMIT: f64 = 100_000.0;
-/// The farthest from the origin on any axis `health.revive` takes a point.
+/// The farthest from the origin on any axis `health.revive` and
+/// `map.location` take a point.
 const REVIVE_RANGE: f64 = 100_000.0;
 
 /// `health.set`'s number as a whole health: finite, from 0 to the limit. A
@@ -571,19 +597,24 @@ fn health_amount(v: f64) -> Result<i32, String> {
     Ok(if v > 0.0 { (v.round() as i32).max(1) } else { 0 })
 }
 
-/// `health.revive`'s point: none, or all of x, y and z, finite and in range.
-fn revive_point(x: Option<f64>, y: Option<f64>, z: Option<f64>) -> Result<Option<Vector3>, String> {
+/// The point `call` was given: none, or all of x, y and z, finite and in range.
+fn point(
+    call: &str,
+    x: Option<f64>,
+    y: Option<f64>,
+    z: Option<f64>,
+) -> Result<Option<Vector3>, String> {
     let (Some(x), Some(y), Some(z)) = (x, y, z) else {
         return if x.is_none() && y.is_none() && z.is_none() {
             Ok(None)
         } else {
-            Err("health.revive: give x, y and z together, or none".into())
+            Err(format!("{call}: give x, y and z together, or none"))
         };
     };
     let in_range = |v: &f64| v.is_finite() && v.abs() <= REVIVE_RANGE;
     if ![x, y, z].iter().all(in_range) {
         return Err(format!(
-            "health.revive: x, y and z are numbers within {REVIVE_RANGE} of the origin"
+            "{call}: x, y and z are numbers within {REVIVE_RANGE} of the origin"
         ));
     }
     Ok(Some(Vector3::new(x as f32, y as f32, z as f32)))
@@ -612,7 +643,7 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
         "health",
         "revive",
         move |_, at: (Option<f64>, Option<f64>, Option<f64>)| {
-            let at = revive_point(at.0, at.1, at.2).map_err(mlua::Error::runtime)?;
+            let at = point("health.revive", at.0, at.1, at.2).map_err(mlua::Error::runtime)?;
             Ok(crate::combat::revive(&mm, at))
         },
     )?;
@@ -2289,6 +2320,10 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        let mm = m.clone();
+        map_location(vm, crate::location::supported(m), move |at| {
+            crate::location::look(&mm, at)
+        })?;
         health_calls(vm, m)?;
 
         // `ui.game_notice(kind, title, line?, seconds?)`: the game's own
@@ -2969,7 +3004,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, map_marks, revive_point, run_started,
+        health_amount, input_claims, map_location, map_marks, point, run_started,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3107,20 +3142,20 @@ mod input_tests {
 
     #[test]
     fn health_revive_takes_a_whole_point_or_none() {
-        assert_eq!(revive_point(None, None, None), Ok(None));
+        assert_eq!(point("health.revive", None, None, None), Ok(None));
         assert_eq!(
-            revive_point(Some(1.0), Some(-2.5), Some(3.0)),
+            point("health.revive", Some(1.0), Some(-2.5), Some(3.0)),
             Ok(Some(Vector3::new(1.0, -2.5, 3.0)))
         );
         // Part of a point is a mistake, not a guess.
-        assert!(revive_point(Some(1.0), None, None).is_err());
-        assert!(revive_point(Some(1.0), Some(2.0), None).is_err());
-        assert!(revive_point(None, Some(2.0), Some(3.0)).is_err());
+        assert!(point("health.revive", Some(1.0), None, None).is_err());
+        assert!(point("health.revive", Some(1.0), Some(2.0), None).is_err());
+        assert!(point("health.revive", None, Some(2.0), Some(3.0)).is_err());
         let bad = [f64::NAN, f64::INFINITY, REVIVE_RANGE + 1.0, -REVIVE_RANGE - 1.0];
         for v in bad {
             for at in [(v, 0.0, 0.0), (0.0, v, 0.0), (0.0, 0.0, v)] {
-                let point = revive_point(Some(at.0), Some(at.1), Some(at.2));
-                assert!(point.is_err(), "{at:?}");
+                let got = point("health.revive", Some(at.0), Some(at.1), Some(at.2));
+                assert!(got.is_err(), "{at:?}");
             }
         }
     }
@@ -3251,6 +3286,59 @@ mod input_tests {
         )
         .unwrap();
         assert!(shared.borrow().map_marks.is_empty());
+    }
+
+    #[test]
+    fn map_location_gives_the_names_there_are() {
+        let vm = Vm::new("hud", Limits::CLIENT, |_| {}).unwrap();
+        map_location(&vm, true, |at| {
+            // Without a point it is our own ped's place.
+            let Some(at) = at else {
+                return Some(crate::location::Names {
+                    street: Some("Ocean Drive".into()),
+                    cross: Some("5th Street".into()),
+                });
+            };
+            // Open country, then a place the game can't be asked about.
+            (at.x == 1.0).then(Default::default)
+        })
+        .unwrap();
+        vm.load(
+            "first",
+            r#"
+            local here = map.location()
+            assert(here.street == "Ocean Drive" and here.cross == "5th Street")
+            assert(here.area == nil)
+            local country = map.location(1, 2, 3)
+            assert(type(country) == "table" and next(country) == nil)
+            assert(map.location(2, 2, 3) == false)
+            -- Part of a point, or one that is no place, is a mistake.
+            assert(not pcall(map.location, 1))
+            assert(not pcall(map.location, 1, 2))
+            assert(not pcall(map.location, 0/0, 2, 3))
+            assert(not pcall(map.location, 1, math.huge, 3))
+            assert(not pcall(map.location, 1, 2, 100001))
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn map_location_without_the_native_asks_nothing() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "location-test").unwrap();
+        let supported = crate::location::supported(&m);
+        assert!(!supported);
+        let vm = Vm::new("hud", Limits::CLIENT, |_| {}).unwrap();
+        map_location(&vm, supported, |_| panic!("the game was asked")).unwrap();
+        vm.load(
+            "first",
+            r#"
+            assert(map.location() == false)
+            assert(map.location(1, 2, 3) == false)
+            assert(not pcall(map.location, 1))
+            "#,
+        )
+        .unwrap();
     }
 
     #[test]
