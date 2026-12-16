@@ -357,6 +357,7 @@ impl Shared {
         self.map_marks.remove(owner);
         self.hidden_icons.remove(owner);
         crate::nameplates::set_labels(owner, None);
+        crate::nameplates::show_own(owner, false);
         crate::combat::release_hold(owner);
         crate::skin::release(owner);
     }
@@ -635,7 +636,14 @@ fn icons_to_hide(by_resource: &BTreeMap<String, crate::map_icons::Want>) -> crat
 /// `nameplates.set(list)`: this resource's names for other players, in place
 /// of the normal plates, until nil or the resource stops. True, or false and
 /// why: this build does not draw them, or another resource has its own set.
+/// `nameplates.show_own(on)`: whether this resource's name for the player
+/// also shows over their own character, in their own game; off until asked.
 fn nameplate_calls(vm: &Vm, supported: impl Fn() -> bool + 'static) -> Result<(), String> {
+    let own = vm.name().to_owned();
+    vm.function("nameplates", "show_own", move |_, on: bool| {
+        crate::nameplates::show_own(&own, on);
+        Ok(())
+    })?;
     let owner = vm.name().to_owned();
     vm.function("nameplates", "set", move |_, list: Option<Table>| {
         let labels = list
@@ -1724,6 +1732,7 @@ impl Runtime {
         s.hidden_icons.remove(name);
         // And its names for players: the normal nameplates come back.
         crate::nameplates::set_labels(name, None);
+        crate::nameplates::show_own(name, false);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
         // And the look it gave the player.

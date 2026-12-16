@@ -1,7 +1,7 @@
 //! Frame-local in-game nameplates. No host ABI changes or desktop overlay.
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -189,9 +189,37 @@ pub fn labels_owner() -> Option<String> {
     held.as_ref().map(|(owner, _)| owner.clone())
 }
 
-fn labels() -> Option<Arc<Labels>> {
+/// The resources that asked for their name for this player to show over the
+/// player's own character too (`nameplates.show_own`). Off until asked, so a
+/// list that happens to hold everyone still leaves out the player's own.
+static OWN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether `owner`'s name for this player shows over their own character.
+pub fn show_own(owner: &str, on: bool) {
+    let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    if on {
+        own.insert(owner.to_owned());
+    } else {
+        own.remove(owner);
+    }
+}
+
+/// The names shown, and whether their resource asked for the player's own.
+fn labels() -> Option<(Arc<Labels>, bool)> {
     let held = LABELS.lock().unwrap_or_else(|e| e.into_inner());
-    held.as_ref().map(|(_, labels)| labels.clone())
+    let (owner, labels) = held.as_ref()?;
+    let own = OWN.lock().unwrap_or_else(|e| e.into_inner()).contains(owner);
+    Some((labels.clone(), own))
+}
+
+/// This player's own ID on the server, as the network's tick last saw it; 0
+/// off a server.
+static ME: AtomicU32 = AtomicU32::new(0);
+
+/// Player `me`'s own name, if the names shown hold one and their resource
+/// asked for it.
+fn own_id(me: u32, labels: Option<&Labels>, own: bool) -> Option<u32> {
+    (me != 0 && own && labels.is_some_and(|l| l.contains_key(&me))).then_some(me)
 }
 
 /// The most players looked after, the most plates, and the most players
@@ -642,6 +670,7 @@ pub(crate) fn pick(view: &View) {
     let (list, at) = &mut *picked;
     list.clear();
     *at = Some(began);
+    ME.store(view.id.unwrap_or(0), Ordering::Relaxed);
     // Off a server no tag is kept, names shown or not.
     if view.id.is_none() {
         clear_tags();
@@ -747,7 +776,17 @@ pub(crate) fn draw(m: &Mod) {
         return;
     }
     let picked = PICKED.lock().unwrap_or_else(|e| e.into_inner());
-    if !picked.1.is_some_and(|at| at.elapsed() <= PICKED_FOR) || picked.0.is_empty() {
+    // A resource's names, in place of the normal plates; with the player's
+    // own among them if it asked for that.
+    let (labels, own) = match labels() {
+        Some((labels, own)) => (Some(labels), own),
+        None => (None, false),
+    };
+    let labels = labels.as_deref();
+    let mine = own_id(ME.load(Ordering::Relaxed), labels, own);
+    if !picked.1.is_some_and(|at| at.elapsed() <= PICKED_FOR)
+        || (picked.0.is_empty() && mine.is_none())
+    {
         return;
     }
     let frame = m.call(n::GET_FRAME_COUNT, &Args::new()).map(|r| r.uint());
@@ -762,6 +801,7 @@ pub(crate) fn draw(m: &Mod) {
     let Some(here) = game::coords(m, me) else {
         return;
     };
+    let at_me = here;
     // The plates are projected through the view the game shows; with the
     // killer camera on, that is far from our ped, so their distance (range,
     // size and fade) is measured from the camera.
@@ -773,9 +813,6 @@ pub(crate) fn draw(m: &Mod) {
     let mut calls = 4;
     let now = Instant::now();
     let range = range() as f32;
-    // A resource's names, in place of the normal plates.
-    let labels = labels();
-    let labels = labels.as_deref();
     let (candidates, most_plates, looks) = limits(labels.is_some());
     let label = |id: u32| labels.and_then(|l| l.get(&id));
     let mut nearby: Vec<_> = picked
@@ -789,6 +826,14 @@ pub(crate) fn draw(m: &Mod) {
             .then_some((distance, c.id, c.guid, c.name.as_str()))
         })
         .collect();
+    // The player's own name over their own character, looked at and placed
+    // as the others' are. Nobody else is picked with their ID.
+    if let Some(id) = mine {
+        let distance = here.distance(at_me);
+        if reach(labels, id, range).is_some_and(|r| distance <= r) {
+            nearby.push((distance, id, me, ""));
+        }
+    }
     nearest(&mut nearby, candidates, |a, b| {
         a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
     });
@@ -1403,6 +1448,28 @@ mod tests {
         assert_eq!(reach(Some(&labels), 5, 120.0), Some(25.0));
         assert_eq!(reach(Some(&labels), 6, 120.0), None);
         assert_eq!(reach(Some(&Labels::new()), 5, 120.0), None);
+    }
+
+    #[test]
+    fn the_players_own_name_shows_only_when_asked_for_and_listed() {
+        let labels = read("{{id = 5, text = 'Ann', color = {1, 2, 3}}}").unwrap();
+        assert_eq!(own_id(5, Some(&labels), true), Some(5));
+        // Not asked for, not listed, no names set, or off a server: none.
+        assert_eq!(own_id(5, Some(&labels), false), None);
+        assert_eq!(own_id(6, Some(&labels), true), None);
+        assert_eq!(own_id(5, None, true), None);
+        assert_eq!(own_id(0, Some(&labels), true), None);
+    }
+
+    #[test]
+    fn asking_for_the_own_name_is_kept_per_resource() {
+        let has = |owner: &str| OWN.lock().unwrap().contains(owner);
+        show_own("own-plates-a", true);
+        show_own("own-plates-b", true);
+        show_own("own-plates-b", false);
+        assert!(has("own-plates-a") && !has("own-plates-b"));
+        show_own("own-plates-a", false);
+        assert!(!has("own-plates-a"));
     }
 
     #[test]
