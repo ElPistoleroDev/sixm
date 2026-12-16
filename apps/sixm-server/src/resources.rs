@@ -603,6 +603,9 @@ impl Host {
                     }
                 }
             }
+            for (car, by) in self.handle.take_wrecks() {
+                self.fire_all("car_wrecked", &[Json::from(car), Json::from(by)]);
+            }
             self.do_later();
             self.sample_places();
             self.projection.tick(&self.handle,&self.world);
