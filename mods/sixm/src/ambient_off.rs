@@ -61,6 +61,7 @@ fn verdict(p: Person, seated: bool) -> Verdict {
 /// A person sixm, a player or the server has a claim on.
 fn claimed(g: Guid, player: Guid, model: u64, at: Vector3) -> bool {
     g == player
+        || world::delete_asked(g)
         || puppets::is_puppet(g)
         || crate::skin::is_own(g)
         || crate::objects::is_object(g)
