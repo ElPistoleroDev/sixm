@@ -237,7 +237,7 @@ impl Drop for Cars {
 struct Running {
     db: crate::database::Session,
     lease: registry::Lease,
-    _cars: Cars,
+    cars: Cars,
     vm: Vm,
     manifest: Manifest,
     has_client: bool,
@@ -596,6 +596,12 @@ impl Host {
                 for e in r.vm.tick() {
                     (self.log)(format!("[{name}] error: {e}"));
                 }
+                for (car, holder, why) in self.handle.take_held_gone(&r.cars.1) {
+                    let args = [Json::from(car), Json::from(holder), Json::from(why)];
+                    for e in r.vm.fire("held_car_removed", &args) {
+                        (self.log)(format!("[{name}] error: {e}"));
+                    }
+                }
             }
             self.do_later();
             self.sample_places();
@@ -894,7 +900,7 @@ impl Host {
                 vm,
                 manifest,
                 has_client,
-                _cars: cars,
+                cars,
             })
         })();
         match loaded {
