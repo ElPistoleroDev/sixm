@@ -1,4 +1,4 @@
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
@@ -13,6 +13,10 @@ pub struct Settings {
     open: usize,
     file_bytes: u64,
     groups: BTreeMap<String, Vec<String>>,
+    /// A MySQL or MariaDB server, `mysql://user:password@host:3306/database`,
+    /// for the resources in `mysql_resources` (their `mysql_*` calls).
+    mysql: Option<String>,
+    mysql_resources: Vec<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -29,7 +33,20 @@ impl Default for Settings {
             open: 64,
             file_bytes: 1 << 30,
             groups: Default::default(),
+            mysql: None,
+            mysql_resources: Vec::new(),
         }
+    }
+}
+// By hand: the MySQL address carries a password.
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("enabled", &self.enabled)
+            .field("groups", &self.groups)
+            .field("mysql", &self.mysql.as_ref().map(|_| "<set>"))
+            .field("mysql_resources", &self.mysql_resources)
+            .finish_non_exhaustive()
     }
 }
 fn name_ok(s: &str) -> bool {
@@ -49,6 +66,9 @@ impl Settings {
         }
         if !name_ok(name) {
             return Err("use a lowercase resource name for the database".into());
+        }
+        if self.mysql.is_some() && self.mysql_resources.iter().any(|r| r == name) {
+            return Ok(mysql_server::FILE.into());
         }
         let mut file = None;
         for (g, members) in &self.groups {

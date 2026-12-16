@@ -122,10 +122,19 @@ impl Engine {
                 let mut quarantined = std::collections::HashSet::<String>::new();
                 let mut pool = BTreeMap::<String, (Instant, Connection)>::new();
                 let mut imports = owner::Imports::default();
+                let mut link = mysql_server::Link::default();
                 while let Ok(work) = rx.recv() {
                     match work {
                         Work::Owner(job) => {
                             job.run(shard, &root, &config, &mut pool, &mut quarantined, &mut imports, &gates)
+                        }
+                        Work::Request(ticket) if ticket.file == mysql_server::FILE => {
+                            let result = link.perform(&config, &ticket);
+                            if let Err(reason) = &result {
+                                eprintln!("database {}: {}", ticket.owner, reason);
+                            }
+                            let _ = ticket.reply.send(result);
+                            count.fetch_sub(1, Ordering::AcqRel);
                         }
                         Work::Request(ticket) => {
                             imports.poll(Some(&ticket.file), &mut quarantined, false);

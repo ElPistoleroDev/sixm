@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mysql = { version = "28", default-features = false, features = ["minimal-rust"] }
 larp-net = { path = "../../crates/larp-net" }
 tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
 clap.workspace = true

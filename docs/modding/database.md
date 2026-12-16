@@ -19,6 +19,16 @@ file_bytes=1073741824
 [database.groups]
 # economy=["bank","shops"]  # shared group.economy.db; no data migrated
 ```
+## A MySQL server instead
+
+For resources that share their data with something else, such as a website, set a MySQL or MariaDB server and name the resources that use it:
+```toml
+[database]
+mysql="mysql://user:password@127.0.0.1:3306/database"
+mysql_resources=["gtalife"]
+```
+Those resources' mysql_ calls go to that server as written, untranslated, each request in one transaction (UTC, utf8mb4). Their db. calls (the SQLite ones) are refused. Results come back as on SQLite: TINYINT(1) as booleans, DATETIME and TIMESTAMP as UTC milliseconds, decimals as numbers, NULL as nil. ? and @name or :name take the values; a missing value is NULL. The row, size and time limits above still apply. SixM makes no backups of a MySQL server: back it up yourself. Keep server.toml private, as the address holds the password. Other resources keep their own SQLite files.
+
 Requests during initial load are staged in order until activation. Failed startup discards them. Submit final saves directly in resource_stopping: accepted writes continue after stop, but callbacks and scheduled threads do not. Shutdown waits up to ten seconds for all four queues and cancels an automatic restart on timeout. Keep saves small. Each file always uses the same worker; files on one worker share FIFO order. Each worker keeps eight recent connections. The global limit is 128 jobs and each resource can queue up to 64. Callback dispatch has a shared two-millisecond soft budget, checked between callbacks. SQL errors show the first 80 characters: bind sensitive values, do not paste them into SQL. json_extract works; virtual tables such as json_each are disabled. All calls receive (result,error); nil on error, db.NULL for SQL NULL. Large signed integers over the exact Luau range come back as decimal strings; bind decimal strings to INTEGER columns. No blobs. Choose distinct column names. db.one and db.scalar expect at most one row. db.insert is for plain rowid inserts only.
 ```lua
 db.run("CREATE TABLE IF NOT EXISTS wallets(id TEXT PRIMARY KEY, cash INTEGER)", function(_,err) print(err) end)
