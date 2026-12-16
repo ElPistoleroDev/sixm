@@ -1305,6 +1305,11 @@ pub fn unload(m: &Mod) {
     with_rt(|rt| rt.race_organizers.unload(m));
 }
 
+/// `mod sixm sweep [radius]`.
+pub fn sweep_report(m: &Mod, radius: Option<f32>) -> String {
+    with_rt(|rt| rt.race_car.sweep_report(m, radius))
+}
+
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
     with_rt(|rt| format!("{} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))

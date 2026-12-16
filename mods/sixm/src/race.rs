@@ -807,6 +807,120 @@ fn sweeps(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) ->
     race_traffic.map_or(free_roam && ambient == Some(false), |on| !on)
 }
 
+/// Why [`sweeps`] says no, for the `sweep` report.
+fn sweep_off(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> Option<&'static str> {
+    if sweeps(race_traffic, ambient, free_roam) {
+        return None;
+    }
+    Some(match (race_traffic, ambient) {
+        (Some(_), _) => "a race with traffic",
+        (None, None) => "no world from a server yet",
+        (None, Some(true)) => "the server's ambient is on",
+        (None, Some(false)) => "story mode, or the screen is faded",
+    })
+}
+
+/// Why a vehicle near the player is not cleared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Stay {
+    /// The player is in it, or it is the last car they sat in.
+    Players,
+    /// One the player has sat in before.
+    Used,
+    /// A shared car: a player's, the server's or a script's.
+    Shared,
+    /// Another player's car here, or one being made or checked for them.
+    Copy,
+    /// Being taken away already.
+    Retired,
+    /// One sixm made (`car`, `spawn`).
+    Ours,
+    /// A mission's or a script's.
+    Mission,
+    /// Its population type is not one of the game's own (read with it).
+    Type,
+    /// A player, a copy or a script's person sits in it.
+    Rider,
+    /// Something could not be read.
+    Unread,
+}
+
+impl Stay {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Players => "player's",
+            Self::Used => "used",
+            Self::Shared => "shared",
+            Self::Copy => "copy",
+            Self::Retired => "going",
+            Self::Ours => "sixm's",
+            Self::Mission => "mission",
+            Self::Type => "type",
+            Self::Rider => "rider",
+            Self::Unread => "unread",
+        }
+    }
+}
+
+/// What the game says of a vehicle sixm has no claim on: whether it is a
+/// mission's, its population type, and whether everyone in it is the game's
+/// own (`None`: could not be read). Only all three agreeing clears it.
+fn stays_by_reads(mission: Option<bool>, population: Option<i32>, riders: Option<bool>) -> Option<Stay> {
+    match (mission, riders) {
+        (Some(true), _) => Some(Stay::Mission),
+        (None, _) => Some(Stay::Unread),
+        _ if population.is_none() => Some(Stay::Unread),
+        _ if !games_own(population) => Some(Stay::Type),
+        (_, Some(false)) => Some(Stay::Rider),
+        (_, None) => Some(Stay::Unread),
+        (Some(false), Some(true)) => None,
+    }
+}
+
+/// One look of the sweep, for the `sweep` report.
+#[derive(Default)]
+pub(crate) struct SweepNote {
+    at: Option<Instant>,
+    /// The game's list of vehicles could not be read: nothing was looked at.
+    unknown: bool,
+    near: usize,
+    cleared: usize,
+    /// Not looked at: the look's most were cleared first.
+    later: usize,
+    stayed: std::collections::BTreeMap<Stay, u32>,
+    /// Population types of those left for theirs.
+    types: std::collections::BTreeMap<i32, u32>,
+}
+
+impl SweepNote {
+    fn stay(&mut self, why: Stay, population: Option<i32>) {
+        *self.stayed.entry(why).or_default() += 1;
+        if why == Stay::Type
+            && let Some(t) = population
+        {
+            *self.types.entry(t).or_default() += 1;
+        }
+    }
+
+    fn line(&self, now: Instant) -> String {
+        let Some(at) = self.at else { return "no look yet".into() };
+        if self.unknown {
+            return "the game's vehicle list could not be read: nothing cleared".into();
+        }
+        let stayed: Vec<String> = self.stayed.iter().map(|(why, n)| format!("{} {n}", why.name())).collect();
+        let types: Vec<String> = self.types.iter().map(|(t, n)| format!("{t}x{n}")).collect();
+        format!(
+            "last look {:.1} s ago: {} within {SWEEP_REACH:.0} m, {} cleared, {} for the next look; stayed: {}{}",
+            now.saturating_duration_since(at).as_secs_f32(),
+            self.near,
+            self.cleared,
+            self.later,
+            if stayed.is_empty() { "none".into() } else { stayed.join(", ") },
+            if types.is_empty() { String::new() } else { format!(" (types {})", types.join(" ")) }
+        )
+    }
+}
+
 /// Whether a shared car may be made a ghost: one of the race's, or any
 /// where the script has not said which are.
 pub(crate) fn may_ghost(only: Option<&std::collections::HashSet<u32>>, id: u32) -> bool {
@@ -859,6 +973,9 @@ pub(crate) struct RaceCar {
     /// say, left at the start): never cleared with the traffic.
     kept: Option<larp_mod_api::Guid>,
     swept_at: Option<Instant>,
+    /// Why the sweep is off, and its last look.
+    sweep_off: Option<&'static str>,
+    sweep_note: SweepNote,
     /// Ghost calls the game would not take, and the alpha last read back from
     /// a ghost (for the `blips` report).
     refused: u32,
@@ -981,6 +1098,7 @@ impl RaceCar {
         // turning the game's amounts down only stops new ones.
         let ambient = view.and_then(|v| v.world_now()).map(|w| w.ambient);
         let free_roam = !crate::story::active(m) && crate::world::screen_faded_in(m);
+        self.sweep_off = sweep_off(lock.map(|l| l.traffic), ambient, free_roam);
         if sweeps(lock.map(|l| l.traffic), ambient, free_roam) {
             self.sweep_traffic(m, ambient == Some(false));
         }
@@ -1106,25 +1224,27 @@ impl RaceCar {
         self.swept_at = Some(now);
         let Some(me) = larp_mod_api::game::player_ped(m) else { return };
         let Some(here) = larp_mod_api::game::coords(m, me) else { return };
-        let Some(all) = crate::pool::vehicles() else { return };
+        let Some(all) = crate::pool::vehicles() else {
+            self.sweep_note = SweepNote { at: Some(now), unknown: true, ..SweepNote::default() };
+            return;
+        };
         let mine = crate::world::vehicle_of(m, me);
+        // Nearest first: what the look's most leaves is the farthest.
+        let mut near: Vec<(f32, larp_mod_api::Guid, Vector3)> = all.into_iter()
+            .filter_map(|g| larp_mod_api::game::coords(m, g).map(|c| (c.distance(here), g, c)))
+            .filter(|(far, _, _)| *far < SWEEP_REACH)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut note = SweepNote { at: Some(now), near: near.len(), ..SweepNote::default() };
         let mut cleared = Vec::new();
-        for g in all {
+        for (_, g, at) in near {
             if cleared.len() >= SWEEP_MOST {
-                break;
-            }
-            if Some(g) == mine
-                || Some(g) == self.kept
-                || crate::objects::is_object(g)
-                || crate::puppets::is_puppet(g)
-                || crate::puppets::retired(g)
-                || crate::is_ours(g)
-                || !larp_mod_api::game::coords(m, g).is_some_and(|c| c.distance(here) < SWEEP_REACH)
-            {
+                note.later += 1;
                 continue;
             }
-            let population = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
-            if !games_own(population) {
+            let (stay, population) = self.stays(m, g, at, me, mine);
+            if let Some(why) = stay {
+                note.stay(why, population);
                 continue;
             }
             if riders {
@@ -1133,10 +1253,85 @@ impl RaceCar {
             crate::puppets::retire_car(m, g);
             cleared.push(format!("{:x}/{}", crate::world::model_of(m, g).unwrap_or(0), population.unwrap_or(-1)));
         }
+        note.cleared = cleared.len();
+        self.sweep_note = note;
         if !cleared.is_empty() {
             self.swept = self.swept.saturating_add(cleared.len() as u32);
             m.log(&format!("traffic: cleared {} of the game's vehicles (model/population: {})", cleared.len(), cleared.join(" ")));
         }
+    }
+
+    /// Why the sweep leaves `g` (at `at`; `me` the player, `mine` what they
+    /// sit in), with its population type when read. `None`: it is cleared.
+    fn stays(&self, m: &Mod, g: larp_mod_api::Guid, at: Vector3, me: larp_mod_api::Guid, mine: Option<larp_mod_api::Guid>) -> (Option<Stay>, Option<i32>) {
+        let claim = if Some(g) == mine || Some(g) == self.kept {
+            Some(Stay::Players)
+        } else if crate::puppets::retired(g) {
+            Some(Stay::Retired)
+        } else if crate::objects::is_object(g) {
+            Some(Stay::Shared)
+        } else if crate::puppets::is_puppet(g) {
+            Some(Stay::Copy)
+        } else if crate::is_ours(g) {
+            Some(Stay::Ours)
+        } else if crate::parked::protected_car(g) {
+            Some(Stay::Used)
+        } else {
+            None
+        };
+        if claim.is_some() {
+            return (claim, None);
+        }
+        let Some(model) = crate::world::model_of(m, g).filter(|model| *model != 0) else { return (Some(Stay::Unread), None) };
+        if crate::puppets::possible_copy(g, model, at) {
+            return (Some(Stay::Copy), None);
+        }
+        let population = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
+        let mission = m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).map(|r| r.bool());
+        // Seats are read only for one that would otherwise go.
+        let riders = if mission == Some(false) && games_own(population) {
+            crate::ambient_off::riders_unclaimed(m, g, me)
+        } else {
+            Some(true)
+        };
+        (stays_by_reads(mission, population, riders), population)
+    }
+
+    /// `mod sixm sweep [radius]`: whether the game's own vehicles are being
+    /// cleared and what the last look did; with a radius, each vehicle in it
+    /// (nearest first) and what the sweep makes of it.
+    pub(crate) fn sweep_report(&self, m: &Mod, radius: Option<f32>) -> String {
+        let now = Instant::now();
+        let mut out = format!(
+            "Ambient sweep: {} | {} | {} cleared since joining",
+            self.sweep_off.map_or("on".to_owned(), |why| format!("off ({why})")),
+            self.sweep_note.line(now),
+            self.swept
+        );
+        let Some(radius) = radius else { return out };
+        let Some(me) = larp_mod_api::game::player_ped(m) else { return out + "\nno player" };
+        let Some(here) = larp_mod_api::game::coords(m, me) else { return out + "\nno player position" };
+        let mine = crate::world::vehicle_of(m, me);
+        let mut near: Vec<(f32, larp_mod_api::Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter()
+            .filter_map(|g| larp_mod_api::game::coords(m, g).map(|c| (c.distance(here), g, c)))
+            .filter(|(far, _, _)| *far < radius)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total = near.len();
+        for (far, g, at) in near.into_iter().take(20) {
+            let (stay, population) = self.stays(m, g, at, me, mine);
+            out += &format!(
+                "\n{:x} {far:.0} m {:.1} m/s type {}: {}",
+                crate::world::model_of(m, g).unwrap_or(0),
+                crate::world::speed(m, g),
+                population.map_or("-".to_owned(), |t| t.to_string()),
+                stay.map_or("would be cleared", |why| why.name())
+            );
+        }
+        if total > 20 {
+            out += &format!("\n(and {} more)", total - 20);
+        }
+        out
     }
 
     /// Puts the player in the race's car when it comes (tried for
@@ -1497,6 +1692,41 @@ mod tests {
         assert!(!sweeps(None, Some(false), false), "never in the story or while loading");
         assert!(!sweeps(None, Some(true), true));
         assert!(!sweeps(None, None, true), "not on a server");
+    }
+
+    #[test]
+    fn the_sweep_says_why_it_is_off() {
+        assert_eq!(sweep_off(None, Some(false), true), None);
+        assert_eq!(sweep_off(Some(false), Some(true), false), None, "a race without traffic");
+        assert_eq!(sweep_off(Some(true), Some(false), true), Some("a race with traffic"));
+        assert_eq!(sweep_off(None, None, true), Some("no world from a server yet"));
+        assert_eq!(sweep_off(None, Some(true), true), Some("the server's ambient is on"));
+        assert_eq!(sweep_off(None, Some(false), false), Some("story mode, or the screen is faded"));
+    }
+
+    #[test]
+    fn a_vehicle_goes_only_when_every_read_agrees() {
+        assert_eq!(stays_by_reads(Some(false), Some(6), Some(true)), None, "parked or moving traffic");
+        assert_eq!(stays_by_reads(Some(false), Some(2), Some(true)), None);
+        assert_eq!(stays_by_reads(Some(true), Some(6), Some(true)), Some(Stay::Mission));
+        assert_eq!(stays_by_reads(None, Some(6), Some(true)), Some(Stay::Unread));
+        assert_eq!(stays_by_reads(Some(false), None, Some(true)), Some(Stay::Unread));
+        assert_eq!(stays_by_reads(Some(false), Some(7), Some(true)), Some(Stay::Type), "a player's");
+        assert_eq!(stays_by_reads(Some(false), Some(8), Some(true)), Some(Stay::Type), "a script's");
+        assert_eq!(stays_by_reads(Some(false), Some(0), Some(true)), Some(Stay::Type), "unknown");
+        assert_eq!(stays_by_reads(Some(false), Some(6), Some(false)), Some(Stay::Rider), "a player or a copy aboard");
+        assert_eq!(stays_by_reads(Some(false), Some(6), None), Some(Stay::Unread), "a seat not read");
+    }
+
+    #[test]
+    fn the_sweep_report_counts_what_stayed() {
+        let t = Instant::now();
+        assert_eq!(SweepNote::default().line(t), "no look yet");
+        let mut note = SweepNote { at: Some(t), near: 5, cleared: 2, later: 0, ..SweepNote::default() };
+        note.stay(Stay::Shared, None);
+        note.stay(Stay::Type, Some(7));
+        note.stay(Stay::Type, Some(7));
+        assert_eq!(note.line(t), "last look 0.0 s ago: 5 within 300 m, 2 cleared, 0 for the next look; stayed: shared 1, type 2 (types 7x2)");
     }
 
     #[test]
