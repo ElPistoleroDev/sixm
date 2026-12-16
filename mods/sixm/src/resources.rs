@@ -2865,11 +2865,16 @@ impl Runtime {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
-            // No sky camera, and no longer than finding the ground takes.
-            let direct = match opts {
-                Some(o) => o.get::<Option<bool>>("direct")?.unwrap_or(false),
-                None => false,
+            // No sky camera, and no longer than finding the ground takes;
+            // which way to face on arrival.
+            let (direct, heading) = match opts {
+                Some(o) => (o.get::<Option<bool>>("direct")?.unwrap_or(false), o.get::<Option<f32>>("heading")?),
+                None => (false, None),
             };
+            if heading.is_some_and(|h| !h.is_finite() || h.abs() > 100_000.0) {
+                return Err(mlua::Error::runtime("not a heading"));
+            }
+            crate::tp::ask_face(heading);
             if ground == Some(true) {
                 crate::tp::ask_ground(x, y, direct, &from);
             } else {
