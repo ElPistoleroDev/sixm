@@ -57,6 +57,7 @@ def registered_chat():
     client = read("mods/sixm/src/resources.rs")
     # Native chat shortcuts are intercepted ahead of the resource VM.
     names.update(re.findall(r'\bname\.eq_ignore_ascii_case\("([\w-]+)"\)', client))
+    names.update(arms(block(client, r"^fn sixm_command\("), 8))
     return {"/" + name for name in names}
 
 
