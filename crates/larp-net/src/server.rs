@@ -521,6 +521,10 @@ struct Hub {
     grants: BTreeMap<u32, handoff::Grant>,
     /// Held cars that went, for their resources to hear (`take_held_gone`).
     held_gone: Vec<handoff::Gone>,
+    /// Shared cars a game has said are wrecked, so each is told once.
+    wrecked: std::collections::BTreeSet<u32>,
+    /// Wrecks not told yet (`take_wrecks`): the car and the player whose game said so.
+    wrecks: Vec<(u32, u32)>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
     /// Zones whose games share none of their own people, traffic and parked
@@ -575,7 +579,19 @@ impl Hub {
             if let Some(why) = why { self.note_gone(grant, id, why) }
         }
         self.object_relays.remove(&id);
+        self.wrecked.remove(&id);
         self.objects.remove(&id)
+    }
+
+    /// Shared car `car` is wrecked, as the game of player `by` says: told once.
+    fn note_wreck(&mut self, car: u32, by: u32) {
+        if !self.objects.contains_key(&car) || !self.wrecked.insert(car) {
+            return;
+        }
+        if self.wrecks.len() >= WRECKS_KEPT {
+            self.wrecks.remove(0);
+        }
+        self.wrecks.push((car, by));
     }
     fn world_now(&self) -> World {
         self.world_then(Instant::now()).0
@@ -1122,6 +1138,40 @@ fn role_and_reconnect() {
     }
 }
 
+/// Wrecks kept for the resources to hear, at most.
+const WRECKS_KEPT: usize = 1024;
+/// A car's damage as its game sends it in [`PlayerState::aim`] (the game's
+/// `damage` module): body health in `aim[0]`, and in `aim[2]` the broken parts
+/// as a whole number with bit 16 always on and bit 14 for a wreck (the game
+/// reads `IS_ENTITY_DEAD` on the car, and keeps it on once seen). Not while
+/// aiming or shooting: `aim` is then where the player aims.
+const DAMAGE_SENT: u32 = 1 << 16;
+const DAMAGE_WRECKED: u32 = 1 << 14;
+
+/// Whether a car's state says it is wrecked.
+fn damage_wrecked(aim: [f32; 3], flags: u16) -> bool {
+    use crate::proto::flags::{AIMING, SHOOTING};
+    let [body, _, parts] = aim;
+    flags & (AIMING | SHOOTING) == 0
+        && (0.0..=1.0).contains(&body)
+        && parts.fract() == 0.0
+        && (DAMAGE_SENT as f32..(2 * DAMAGE_SENT) as f32).contains(&parts)
+        && (parts as u32) & DAMAGE_WRECKED != 0
+}
+
+#[test]
+fn only_a_damage_pack_with_the_wreck_bit_is_a_wreck() {
+    use crate::proto::flags::AIMING;
+    let wreck = (DAMAGE_SENT | DAMAGE_WRECKED | 3) as f32;
+    assert!(damage_wrecked([0.3, 0.0, wreck], 0));
+    assert!(!damage_wrecked([0.3, 0.0, (DAMAGE_SENT | 3) as f32], 0), "damaged, not wrecked");
+    assert!(!damage_wrecked([0.0, 0.0, 0.0], 0), "no damage sent");
+    assert!(!damage_wrecked([0.3, 0.0, wreck], AIMING), "an aim, not damage");
+    assert!(!damage_wrecked([12.5, 0.0, wreck], 0), "body out of range");
+    assert!(!damage_wrecked([0.3, 0.0, wreck + 0.5], 0), "not a whole number");
+    assert!(!damage_wrecked([0.3, 0.0, DAMAGE_WRECKED as f32], 0), "without the sent bit");
+}
+
 /// Somebody dead is in no area: they leave it, and come in anew after.
 fn map_alive(s: &PlayerState) -> bool {
     s.health > 0 && s.flags & crate::proto::flags::DEAD == 0
@@ -1433,6 +1483,14 @@ impl Handle {
             .map(|p| p.engine)
     }
 
+    /// The shared cars a game said are wrecked since the last call, each once,
+    /// oldest first: `(car, player)`, `player` being the one whose game said so
+    /// (the driver, or the game that holds the car). A claim of that game. A car
+    /// nobody drives and no game holds is not seen.
+    pub fn take_wrecks(&self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut hub(&self.hub).wrecks)
+    }
+
     /// Moves player `id` to `zone`. Their shared cars stay behind.
     pub fn set_zone(&self, id: u32, zone: u32) -> bool {
         let (before, moved) = {
@@ -1557,6 +1615,8 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         next_object: 1,
         grants: BTreeMap::new(),
         held_gone: Vec::new(),
+        wrecked: Default::default(),
+        wrecks: Vec::new(),
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
         quiet_zones: Default::default(),
@@ -3194,6 +3254,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
                             peer.engine=peer.driver_at.is_some() && state.flags & crate::proto::flags::ENGINE != 0;
+                            let wreck=peer.driver_at.is_some() && damage_wrecked(state.aim, state.flags);
                             if let (Some(car),Some(at))=(admitted,peer.driver_at) {
                                 peer.driver_hold=Some((car,at));
                             } else if (state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0)
@@ -3213,6 +3274,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 if peer.things_ready!=Some(true) { h.retire_things(id); }
                                 h.sync_things();
                             }
+                            if let (true,Some(car))=(wreck,admitted) { h.note_wreck(car,id); }
                             h.hearing(&state,id)
                         };
                         relay_to(others, || Datagram::State { from: id, state }.encode(),
@@ -3250,6 +3312,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 o.pos = state.pos;
                                 o.heading = state.heading;
                                 let street=o.street.is_some();
+                                let car=o.kind == ObjectKind::Vehicle;
                                 if o.kind == ObjectKind::Ped {
                                     use crate::proto::flags::{DRIVER, IN_VEHICLE};
                                     let driving = state.vehicle != 0 && state.seat == -1
@@ -3257,6 +3320,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                     let n = if driving { &mut h.object_window.traffic_driver_updates }
                                         else { &mut h.object_window.pedestrian_updates };
                                     *n = n.saturating_add(1);
+                                }
+                                if car && damage_wrecked(state.aim, state.flags) {
+                                    h.note_wreck(oid, id);
                                 }
                                 // Release waiting replicas even when the first datagram is lost.
                                 if placed || (street && first) {

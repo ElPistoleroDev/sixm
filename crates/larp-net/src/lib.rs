@@ -1834,6 +1834,50 @@ mod tests {
     }
 
     #[test]
+    fn a_wrecked_shared_car_is_told_once_from_its_driver_or_holder() {
+        let (_rt, server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let (driver, holder) = (join("driver"), join("holder"));
+        let a = wait_for(&driver, |v| v.players.len() == 2).id.unwrap();
+        let b = id_of(&holder);
+        driver.spawn_object(ObjectKind::Vehicle, 99, [0.; 3], 0.);
+        holder.spawn_object(ObjectKind::Vehicle, 98, [5., 0., 0.], 0.);
+        let cars = wait_for(&driver, |v| v.objects.len() == 2).objects;
+        let car_of = |owner| cars.values().find(|o| o.owner == owner).unwrap().id;
+        let (car, parked) = (car_of(a), car_of(b));
+        // The game's damage pack: body, then the parts with bit 16 always on, bit 14 a wreck.
+        let damaged = [0.5, 0.0, (1u32 << 16 | 3) as f32];
+        let wrecked = [0.2, 0.0, (1u32 << 16 | 1 << 14 | 3) as f32];
+        let driving = PlayerState {
+            seq: 1, health: 100, seat: -1, vehicle: 99, seat_parent: car, aim: damaged,
+            flags: flags::DRIVER | flags::IN_VEHICLE, ..Default::default()
+        };
+        driver.send_state(driving);
+        let h = server.handle();
+        until(|| h.seat(a) == Some(Some((car, true))));
+        assert!(h.take_wrecks().is_empty(), "damaged is not wrecked");
+        // The driver's game says it is wrecked: told once, however often it says so.
+        driver.send_state(PlayerState { seq: 2, aim: wrecked, ..driving });
+        let mut told = Vec::new();
+        until(|| { told.extend(h.take_wrecks()); !told.is_empty() });
+        driver.send_state(PlayerState { seq: 3, aim: wrecked, ..driving });
+        until(|| h.seat(a) == Some(Some((car, true))));
+        std::thread::sleep(Duration::from_millis(100));
+        told.extend(h.take_wrecks());
+        assert_eq!(told, vec![(car, a)]);
+        // An empty car: the game that holds it sends its state.
+        holder.send_object_state(parked, PlayerState { seq: 1, vehicle: 98, pos: [5., 0., 0.], aim: damaged, ..Default::default() });
+        holder.send_object_state(parked, PlayerState { seq: 2, vehicle: 98, pos: [5., 0., 0.], aim: wrecked, ..Default::default() });
+        let mut told = Vec::new();
+        until(|| { told.extend(h.take_wrecks()); !told.is_empty() });
+        assert_eq!(told, vec![(parked, b)]);
+        // Another game's word on a car it doesn't hold is not taken.
+        driver.send_object_state(parked, PlayerState { seq: 3, vehicle: 98, aim: wrecked, ..Default::default() });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(h.take_wrecks().is_empty());
+    }
+
+    #[test]
     fn a_server_with_wanted_off_welcomes_without_shared_wanted() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, wanted: false, ..Default::default() };
