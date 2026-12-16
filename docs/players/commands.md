@@ -130,8 +130,8 @@ commands you don't understand.
 |---|---|---|
 | `objects` | none | Inspect shared objects and their IDs. |
 | `slowtime` | none | Show whether the game's menus, scripts, the focus ability and the camera (as when you die) are kept from slowing time (on a server only) and how often they have been, for reports about slow motion. |
-| `crashcam` | none | Show whether a car crash's crash camera is kept off (on a server only) and for how many frames it has been, for reports about the camera. |
-| `idlecam` | `on` or `off` | For developers: logs which of the game's cameras shows, as it changes, until `off` (or for 15 minutes), as lines starting `idlecam:` in the run log. It only reads and changes no camera. |
+| `crashcam` | none | Show whether the game's crash camera and idle camera are kept off (on a server only), whether you count as idle now, and which cameras were kept off for how many frames, for reports about the camera. |
+| `idlecam` | none, `on` or `off` | Alone: the same as `crashcam`. `on` and `off`, for developers: logs which of the game's cameras shows, as it changes, until `off` (or for 15 minutes), as lines starting `idlecam:` in the run log. The log only reads and changes no camera. |
 | `fxtrace` | `start` or `stop` | For developers: records which of the game's functions are called, and with what, until `stop` (or for 3 minutes), to a file in sixm's folder. The game may run slower meanwhile. |
 | `share` | `[model [metres]]` | Request a shared vehicle, normally 6 m ahead. |
 | `drop` | `object-id` | Ask to remove a shared object; only its owner may. |

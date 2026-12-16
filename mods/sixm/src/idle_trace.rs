@@ -255,7 +255,8 @@ pub fn tick(m: &Mod) {
     }
 }
 
-/// F9's `idlecam on|off`.
+/// F9's `idlecam on|off`; `idlecam` alone says what is kept off
+/// ([`crate::crash_cam::command`]).
 pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
     let line = match what {
         Some("on") => {
@@ -283,7 +284,8 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
             Some(_) => "idlecam: off",
             None => return Err("idlecam: not on".into()),
         },
-        _ => return Err("idlecam on|off".into()),
+        None => return crate::crash_cam::command(m),
+        _ => return Err("idlecam [on|off]".into()),
     };
     m.log(line);
     Ok(line.into())
