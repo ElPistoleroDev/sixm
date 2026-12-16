@@ -42,7 +42,9 @@ mod code_patch;
 mod native_guards;
 mod limp_guard;
 mod native_task_order;
+mod aim;
 mod car_doors;
+mod car_enter;
 mod damage;
 mod discord;
 mod paint_factory;
@@ -737,6 +739,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "propshow" => world_props::command(m, true, &w.collect::<Vec<_>>()),
         "waypointprobe" => waypoint_probe::command(m, &w.collect::<Vec<_>>()),
         "armourprobe" => armour_probe::command(m, &w.collect::<Vec<_>>()),
+        "rayprobe" => aim::command(m, &w.collect::<Vec<_>>()),
         "weaponprobe" => weapon_api::command(m, &w.collect::<Vec<_>>()),
         "camprobe" => camera_kick::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),

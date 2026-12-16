@@ -3006,6 +3006,8 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     vm.function("car", "flip", act("flip"))?;
     car_door_functions(vm, shared, m)?;
     car_out_function(vm, shared, m)?;
+    car_enter_function(vm, shared, m)?;
+    world_aim_function(vm, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
         let Some((body, parts)) = crate::damage::tools::health(&m) else {
@@ -3064,6 +3066,45 @@ fn car_out_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<()
             Ok(()) => (true, None),
             Err(why) => (false, Some(why)),
         })
+    })
+}
+
+/// `car.enter(car, seat?)`: our player put straight into a seat of that
+/// shared car (the driver's when left out; see `car_enter`). True, or false
+/// and why. Nothing is kept.
+fn car_enter_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, m) = (shared.clone(), m.clone());
+    vm.function("car", "enter", move |_, (obj, seat): (Value, Option<i64>)| {
+        let Ok(Some(id)) = crate::car_doors::obj_id(&obj) else {
+            return Err(mlua::Error::runtime("car.enter: car is a shared car's id"));
+        };
+        let seat = crate::car_enter::parse_seat(seat).map_err(mlua::Error::runtime)?;
+        let view = sh.borrow();
+        Ok(match crate::car_enter::enter(&m, view.view.as_ref(), id, seat) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.why())),
+        })
+    })
+}
+
+/// `world.aim([reach])`: the vehicle or ped in the middle of the screen (see
+/// `aim`), or nil. Read on each call; nothing is kept.
+fn world_aim_function(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let m = m.clone();
+    vm.function("world", "aim", move |lua, reach: Option<f64>| {
+        let reach = crate::aim::parse_reach(reach).map_err(mlua::Error::runtime)?;
+        let Some(hit) = crate::aim::aim(&m, reach) else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        t.set("x", hit.at.x)?;
+        t.set("y", hit.at.y)?;
+        t.set("z", hit.at.z)?;
+        t.set("kind", if hit.vehicle { "vehicle" } else { "ped" })?;
+        t.set("model", hit.model.map(|h| format!("{h:016x}")))?;
+        t.set("car", hit.object)?;
+        t.set("player", hit.player)?;
+        Ok(Some(t))
     })
 }
 
