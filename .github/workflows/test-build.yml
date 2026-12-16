@@ -18,15 +18,23 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - name: Build sixm.dll (with pages) and sixm_host.dll
+      # As release.yml does: SixM's own published host, checked against its pin.
+      - name: The pinned host
+        shell: pwsh
+        run: |
+          $ref = (Get-Content apps/sixm-launcher/host-source.json -Raw | ConvertFrom-Json).source_ref
+          git fetch --depth 1 https://github.com/traidy2222/sixm.git "refs/tags/${ref}:refs/tags/${ref}"
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/release_ci.py host
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Build sixm.dll (with pages)
         shell: pwsh
         run: |
           $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+          $env:SIXM_HOST_DLL = "$PWD\release-out\sixm_host.dll"
           ./tools/build_nui.ps1
-          cargo build --release --locked -p sixm-host
-          if ($LASTEXITCODE) { exit 1 }
           New-Item -ItemType Directory out | Out-Null
-          Copy-Item target/release/sixm.dll, target/release/sixm_host.dll out
+          Copy-Item target/release/sixm.dll, release-out/sixm_host.dll out
           Get-FileHash out/*.dll | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
