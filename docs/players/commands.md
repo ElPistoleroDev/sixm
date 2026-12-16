@@ -16,7 +16,10 @@ values means.
 Anyone can use these with the corresponding [stock resources](../../apps/sixm-server/resources)
 running, except the **admin** rows. A server can add, remove or replace
 resources. SixM handles settings, rebinds and teleport before asking
-scripts; running client scripts get the next chance, then the server.
+scripts, unless a running client script registers the same command: then
+the script gets it. Running client scripts get the next chance, then the server.
+If a server's script takes `/settings`, open SixM's own settings with `settings`
+in **F9**, or with the settings entry in the **F8** menu.
 
 | Chat command | Arguments | Effect |
 |---|---|---|
@@ -59,8 +62,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |
 | `/ped` | `[reset]` | Open or close the F3 main menu: Vehicles, Characters, pages of other resources, players nearby, settings and controls. Every row is a button. **Find by name** in Vehicles and Characters narrows the list letter by letter; pick a name to use it or pin it for this session (up to eight cars and eight characters). Browser menus also offer larger text. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
-| `/settings` | none | Open SixM settings. |
-| `/rebinds` | none | Open the controls page. |
+| `/settings` | none | Open SixM settings, unless a server's script has its own `/settings`: then that runs, and F9 `settings` opens SixM's. |
+| `/rebinds` | none | Open the controls page, unless a server's script has its own `/rebinds`: then that runs, and F9 `rebinds` opens SixM's. |
 | `/voice` | none | Open voice settings. |
 | `/voicerange` | `whisper`, `normal` or `shout` | Change speaking range. |
 | `/voicemap` | `[on/off/status]` | Show or hide the voice range map: who is around you, inside your range, and talking. Also F11. Needs the browser UI. |
@@ -98,8 +101,8 @@ apply, including permissions on commands sent through `execute`.
 | `skycam` | `[on/off/test/sound/clear/stop]` | Show or change the sky camera: a teleport of 150 m or more, or a switch from one server to another, shows the view rising into the sky, crossing over and dropping back onto you, with the game's own switch sounds. A teleport under 1 km only goes partway up, and is quicker. Only a server's admin can turn it off (saved, and only for when they are an admin): their long teleports then hold the view still and cut to them at the other end. `test` shows it where you stand; `sound name` plays one of the switch's sounds (`In`, `Out`, `Hit_1`, `Hit_2`, `Camera_Move`, `close_range`); `clear` turns every screen effect off; `stop` gives the game's camera back at once. |
 | `killcam` | `[on/off/test]` | Show or change the killer camera: when another player kills you, the view turns to them, head and shoulders with their nameplate, for about 4 s and before you respawn. On unless you turn it off (saved). `test` shows the nearest player. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |
-| `settings` | none | Open settings. |
-| `rebinds` | none | Open bindings. |
+| `settings` | none | Open SixM settings, even when a server's script takes `/settings` in chat. |
+| `rebinds` | none | Open bindings, even when a server's script takes `/rebinds` in chat. |
 | `bind` | `[action key]` | List bindings or save a keyboard change. See [action IDs](playing.md). |
 | `ui` | `size [percent]` | Check or change the egui scale (50–250%). |
 | `nameplates` | `[perf]` | Say whether other players' names are shown and how far, and which of the server's resources sets its own. `perf` says what they cost over the last 5 seconds: milliseconds a frame, and calls into the game. |

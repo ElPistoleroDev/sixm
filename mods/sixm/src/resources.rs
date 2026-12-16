@@ -1227,6 +1227,30 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
     });
 }
 
+/// A command SixM runs itself instead of asking the resources.
+#[derive(Debug, PartialEq)]
+enum SixmCommand {
+    /// SixM's settings window; `rebinds` opens it on the controls page.
+    Settings { rebinds: bool },
+    /// SixM's own teleport (client scripts cannot move the player).
+    Tp,
+}
+
+/// Whether SixM runs command `name` itself, given whether a running resource
+/// registered a command of that name. `settings`, `rebinds` and `tp` are
+/// SixM's unless a resource has its own: then the resource gets it, as the
+/// server wants. F9's `settings` and the menu still open SixM's settings.
+fn sixm_command(name: &str, registered: impl Fn(&str) -> bool) -> Option<SixmCommand> {
+    let name = name.to_ascii_lowercase();
+    let own = match name.as_str() {
+        "settings" => SixmCommand::Settings { rebinds: false },
+        "rebinds" => SixmCommand::Settings { rebinds: true },
+        "tp" => SixmCommand::Tp,
+        _ => return None,
+    };
+    (!registered(&name)).then_some(own)
+}
+
 /// Whether a running resource has its own `/tp`, which the console's `tp`
 /// then goes through, so the server's rules for it hold there too.
 pub fn takes_tp() -> bool {
@@ -1996,9 +2020,12 @@ impl Runtime {
     /// `/tp` does (the server's rules: to the waypoint, to a player, or an
     /// admin moving others), and `teleport.player` does the rest.
     fn takes_tp(&self) -> bool {
-        self.running
-            .values()
-            .any(|r| r.vm.command_info("tp").is_some())
+        self.registered("tp")
+    }
+
+    /// Whether a running resource registered command `name`.
+    fn registered(&self, name: &str) -> bool {
+        self.running.values().any(|r| r.vm.command_info(name).is_some())
     }
 
     /// A command line: a client resource's command, else the server's.
@@ -2007,15 +2034,17 @@ impl Runtime {
         let mut words = line.split_whitespace();
         let Some(name) = words.next() else { return };
         let args: Vec<String> = words.map(str::to_owned).collect();
-        // sixm's own: client scripts cannot move the player.
-        if name.eq_ignore_ascii_case("rebinds") || name.eq_ignore_ascii_case("settings") {
-            crate::menu::open_rebinds(m,name.eq_ignore_ascii_case("rebinds"));
-            return;
-        }
-        if name.eq_ignore_ascii_case("tp") && !self.takes_tp() {
-            // Not now: the connection is locked while resources run.
-            crate::tp::ask(&args.join(" "));
-            return;
+        match sixm_command(name, |n| self.registered(n)) {
+            Some(SixmCommand::Settings { rebinds }) => {
+                crate::menu::open_rebinds(m, rebinds);
+                return;
+            }
+            Some(SixmCommand::Tp) => {
+                // Not now: the connection is locked while resources run.
+                crate::tp::ask(&args.join(" "));
+                return;
+            }
+            None => {}
         }
         let me = self.shared.borrow().me.as_ref().map_or(0, |(id, _)| *id);
         for (rname, r) in &self.running {
@@ -3196,6 +3225,38 @@ mod car_tests;
 
 #[cfg(test)]
 mod door_tests;
+
+#[cfg(test)]
+mod command_tests {
+    use super::{sixm_command, SixmCommand};
+
+    #[test]
+    fn sixm_keeps_settings_rebinds_and_tp_no_resource_registers() {
+        let none = |_: &str| false;
+        assert_eq!(sixm_command("settings", none), Some(SixmCommand::Settings { rebinds: false }));
+        assert_eq!(sixm_command("Settings", none), Some(SixmCommand::Settings { rebinds: false }));
+        assert_eq!(sixm_command("rebinds", none), Some(SixmCommand::Settings { rebinds: true }));
+        assert_eq!(sixm_command("tp", none), Some(SixmCommand::Tp));
+        assert_eq!(sixm_command("weather", none), None, "anything else goes to the resources");
+    }
+
+    #[test]
+    fn a_resource_that_registers_the_name_gets_it() {
+        fn only(taken: &'static str) -> impl Fn(&str) -> bool {
+            move |n| n == taken
+        }
+        assert_eq!(sixm_command("settings", only("settings")), None);
+        assert_eq!(sixm_command("SETTINGS", only("settings")), None);
+        assert_eq!(sixm_command("rebinds", only("rebinds")), None);
+        assert_eq!(sixm_command("tp", only("tp")), None);
+        // Taking one leaves the others with SixM.
+        assert_eq!(
+            sixm_command("rebinds", only("settings")),
+            Some(SixmCommand::Settings { rebinds: true })
+        );
+        assert_eq!(sixm_command("tp", only("settings")), Some(SixmCommand::Tp));
+    }
+}
 
 #[cfg(test)]
 mod input_tests {
