@@ -2904,6 +2904,16 @@ impl Runtime {
             }
             Ok(())
         })?;
+        // A plain move: set there with no freeze, hold, camera or ground
+        // wait; the player keeps moving as before (`crate::tp::ask_plain`).
+        vm.function("teleport", "plain", move |_, (x, y, z): (f32, f32, f32)| {
+            if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
+                return Err(mlua::Error::runtime("not a place"));
+            }
+            crate::tp::ask_face(None);
+            crate::tp::ask_plain(x, y, z);
+            Ok(())
+        })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
         // Whether this player may turn the sky camera off (`skycam off`): the
         // waypoint resource says so for the server's admins.

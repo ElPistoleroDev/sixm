@@ -616,7 +616,36 @@ pub fn underway(m: &Mod, client: &Client) {
 static PLACE: Mutex<Option<(Vector3, bool, bool, String)>> = Mutex::new(None);
 
 pub fn ask_at(x: f32, y: f32, z: f32, direct: bool, from: &str) {
+    *PLAIN.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, z), false, direct, from.to_owned()));
+}
+
+/// A plain move a script asked for (`teleport.plain`):
+/// the player, or the car they drive, is set there at the next tick with no
+/// freeze, hold, camera or ground wait, and keeps moving as before.
+static PLAIN: Mutex<Option<Vector3>> = Mutex::new(None);
+
+pub(crate) fn ask_plain(x: f32, y: f32, z: f32) {
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *PLAIN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vector3::new(x, y, z));
+}
+
+/// Does an asked plain move. Only when no staged move is under way (the
+/// caller checks); a passenger's is dropped, as the driver's game has the car.
+fn plain(m: &Mod) {
+    let Some(to) = PLAIN.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+    let Some(me) = game::player_ped(m) else { return };
+    if !alive(m, me) { return; }
+    let body = match world::vehicle_of(m, me) {
+        Some(car) if world::seat_occupant(m, car, -1) == Some(Some(me)) => car,
+        Some(_) => return,
+        None if game::in_any_vehicle(m, me) == Some(false) => me,
+        None => return,
+    };
+    request(m, to);
+    if world::set_coords_no_offset(m, body, to).is_none() {
+        m.log("tp: plain move not dispatched");
+    }
 }
 
 // Keep the map's untrusted z out of both streaming and placement.
@@ -774,7 +803,8 @@ fn footing(put: Vector3, at: Vector3, height: Option<f32>) -> Footing {
 
 /// Whether a teleport is asked for or under way.
 pub fn pending() -> bool {
-    PLACE.lock().unwrap_or_else(PoisonError::into_inner).is_some() || busy()
+    PLACE.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+        || PLAIN.lock().unwrap_or_else(PoisonError::into_inner).is_some() || busy()
 }
 
 /// A `/tp` typed in chat, kept for [`tick`].
@@ -818,7 +848,7 @@ pub fn tick(m: &Mod) {
         return;
     }
     // No net::view under HELD. The net tick takes the locks the other way.
-    let Some(mut h) = *held() else { face(m); return };
+    let Some(mut h) = *held() else { plain(m); face(m); return };
     let keep = advance(m, &mut h);
     *held() = keep.then_some(h);
     if !keep { face(m); }
@@ -1166,6 +1196,7 @@ fn cancel(m: &Mod, unloading: bool) {
     *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *PLAIN.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *FACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     let Some(mut h) = held().take() else { return };
     // At unload a verified, already-loaded landing is preferable to
