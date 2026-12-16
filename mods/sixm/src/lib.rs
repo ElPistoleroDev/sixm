@@ -167,6 +167,9 @@ mod game_prompt;
 mod script_markers;
 mod sky_cam;
 mod killer_cam;
+mod player_alpha;
+mod watch_cam;
+mod screen_fx;
 mod fx_trace;
 mod switch_fx;
 mod game_notice;
@@ -378,6 +381,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "car out", || tp::out::tick(&ticker));
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
+        watch_cam::tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -401,6 +405,8 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "anim", || anim::tick_own(&ticker));
         timed(&ticker, "car lights", || car_lights::tick(&ticker));
+        timed(&ticker, "player alpha", || player_alpha::tick(&ticker));
+        screen_fx::tick(&ticker);
         timed(&ticker, "phone", || game_phone::tick(&ticker));
         timed(&ticker, "home", || game_home::tick(&ticker));
         timed(&ticker, "text", game_text::tick);
@@ -446,6 +452,9 @@ fn main(m: Mod, provider: *const ()) {
         tp::stop(&unloader);
         sky_cam::stop(&unloader);
         killer_cam::stop(&unloader);
+        watch_cam::stop(&unloader);
+        player_alpha::stop(&unloader);
+        screen_fx::stop_all(&unloader);
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);

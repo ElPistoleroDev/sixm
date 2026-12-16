@@ -758,6 +758,9 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     let errors = vm.fire("resource_stopping", &[]);
     crate::anim::release(name);
     crate::car_lights::release(name);
+    crate::player_alpha::release(name);
+    crate::watch_cam::release(name);
+    crate::screen_fx::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -771,6 +774,9 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     shared.borrow_mut().release_failed_start(name);
     crate::anim::release(name);
     crate::car_lights::release(name);
+    crate::player_alpha::release(name);
+    crate::watch_cam::release(name);
+    crate::screen_fx::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -2679,6 +2685,59 @@ impl Runtime {
                 return (point.x, point.y, point.z).into_lua_multi(lua);
             }
             Value::Nil.into_lua_multi(lua)
+        })?;
+        // How see-through a player's character is here, and the view on
+        // another player (a server's spectate).
+        let (shared, owner) = (self.shared.clone(), b.name.clone());
+        vm.function("", "player_alpha", move |_, (id, value): (u32, Option<f64>)| {
+            let alpha = crate::player_alpha::alpha_value(value).map_err(mlua::Error::runtime)?;
+            let own = shared.borrow().me.as_ref().is_some_and(|(me, _)| *me == id);
+            crate::player_alpha::ask(&owner, id, own, alpha);
+            Ok(())
+        })?;
+        let (shared, owner, mm) = (self.shared.clone(), b.name.clone(), m.clone());
+        vm.function("camera", "watch", move |_, id: Option<u32>| {
+            if let Some(id) = id {
+                let s = shared.borrow();
+                let other = s.me.as_ref().is_none_or(|(me, _)| *me != id);
+                let known = s.view.as_ref().is_some_and(|v| v.players.contains_key(&id));
+                if !other || !known {
+                    return Ok(false);
+                }
+            }
+            crate::watch_cam::ask(&mm, &owner, id);
+            Ok(true)
+        })?;
+        vm.function("camera", "watching", move |_, ()| Ok(crate::watch_cam::watched()))?;
+        // The game's full screen effects, by tag.
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("screen", "effect", move |_, name: String| {
+            let tag = crate::screen_fx::tag(&name).map_err(mlua::Error::runtime)?;
+            Ok(crate::screen_fx::play(&mm, &owner, tag))
+        })?;
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("screen", "effect_stop", move |_, name: Option<String>| {
+            let tag = name.map(|n| crate::screen_fx::tag(&n)).transpose().map_err(mlua::Error::runtime)?;
+            Ok(crate::screen_fx::stop(&mm, &owner, tag))
+        })?;
+        // Our own character falls over and gets up after `ms`.
+        let mm = m.clone();
+        vm.function("health", "fall", move |_, ms: Option<f64>| {
+            let ms = match ms {
+                None => 3000.0,
+                Some(v) if v.is_finite() && (500.0..=30_000.0).contains(&v) => v,
+                Some(_) => return Err(mlua::Error::runtime("health.fall: 500 to 30000 ms")),
+            };
+            if crate::story::active(&mm) || crate::combat::dead() {
+                return Ok(false);
+            }
+            let Some(me) = game::player_ped(&mm) else { return Ok(false) };
+            use larp_mod_api::script::task;
+            let fell = task::task_knocked_out(&mm, me, 0, false).is_some();
+            if fell {
+                let _ = task::task_knocked_out_set_duration(&mm, me, ms as i32);
+            }
+            Ok(fell)
         })?;
         // Going to a place (`crate::tp`, in stages when it is far).
         let from = b.name.clone();
