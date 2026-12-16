@@ -23,12 +23,14 @@ const FIND_RADIUS: f32 = 3.0;
 
 #[derive(Clone, Copy)]
 enum Ask {
-    Become(u64),
+    /// The model, and the key of one of its looks (None: the game's choice).
+    Become(u64, Option<u32>),
     Back,
 }
 
 struct Pending {
     model: u64,
+    preset: Option<u32>,
     since: Instant,
     /// Where the ped was asked for, and who stood nearest before.
     made: Option<(Vector3, Option<Guid>)>,
@@ -41,6 +43,22 @@ struct State {
     /// When the last change was done: a run of quick ones froze the game for 20 s
     /// and then crashed it (2026-12-09, four changes in 14 s).
     last: Option<Instant>,
+    /// The resource the last change asked for belongs to: it goes with it.
+    owner: Option<String>,
+}
+
+impl State {
+    fn ask(&mut self, what: Ask, owner: Option<&str>) {
+        self.asked = Some(what);
+        self.owner = owner.map(str::to_owned);
+    }
+
+    /// `owner` stopped: back to ourselves if the change was its own.
+    fn release(&mut self, owner: &str) {
+        if self.owner.as_deref() == Some(owner) {
+            self.ask(Ask::Back, None);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +97,7 @@ impl Skin {
 /// The least time between two changes.
 const BETWEEN: Duration = Duration::from_secs(8);
 
-static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, active: None, last: None });
+static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, active: None, last: None, owner: None });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -87,11 +105,29 @@ fn state() -> MutexGuard<'static, State> {
 
 /// Done at the next [`tick`] (a script asks while the connection is locked).
 pub fn become_model(model: u64) {
-    state().asked = Some(Ask::Become(model));
+    state().ask(Ask::Become(model, None), None);
+}
+
+/// [`become_model`] in the look `preset` of the model, for as long as the
+/// resource `owner` runs.
+pub fn become_look(owner: &str, model: u64, preset: Option<u32>) {
+    state().ask(Ask::Become(model, preset), Some(owner));
 }
 
 pub fn back() {
-    state().asked = Some(Ask::Back);
+    state().ask(Ask::Back, None);
+}
+
+/// A resource stopped, failed to start, or the connection ended: the look it
+/// asked for ([`become_look`]) goes.
+pub fn release(owner: &str) {
+    state().release(owner);
+}
+
+/// Whether the last change asked for is `owner`'s.
+#[cfg(test)]
+pub(crate) fn owned_by(owner: &str) -> bool {
+    state().owner.as_deref() == Some(owner)
 }
 
 /// The model we play as; `None` as ourselves.
@@ -285,12 +321,12 @@ pub fn tick(m: &Mod) {
             state().pending = None;
             restore(m, false);
         }
-        Some(Ask::Become(model)) => {
+        Some(Ask::Become(model, preset)) => {
             if state().last.is_some_and(|at| at.elapsed() < BETWEEN) {
                 crate::ui::notify(&m, "wait a few seconds between ped changes", 3000);
                 crate::stats::event("ev=skin_too_fast".into());
             } else if world::model_valid(m, model) {
-                state().pending = Some(Pending { model, since: Instant::now(), made: None });
+                state().pending = Some(Pending { model, preset, since: Instant::now(), made: None });
             } else {
                 crate::ui::notify(&m, "the game has no such ped", 4000);
             }
@@ -315,7 +351,12 @@ pub fn tick(m: &Mod) {
             {
                 at.z += 0.5;
                 let before = world::closest_ped(m, at, FIND_RADIUS);
-                if world::request_ped(m, p.model, at, heading) {
+                // A look the game does not know for the model is left out.
+                let (queued, used) = world::request_ped_with_preset(m, p.model, at, heading, p.preset);
+                if queued {
+                    if let Some(key) = p.preset.filter(|_| used.is_none()) {
+                        m.log(&format!("skin: {:x} has no look {key:08x}; the game picks one", p.model));
+                    }
                     p.made = Some((at, before));
                 }
             }
@@ -378,6 +419,25 @@ pub fn tick(m: &Mod) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_goes_with_its_resource_and_with_no_other() {
+        let mut s = State { asked: None, pending: None, active: None, last: None, owner: None };
+        s.ask(Ask::Become(3, Some(7)), Some("life"));
+        assert!(matches!(s.asked.take(), Some(Ask::Become(3, Some(7)))));
+        s.release("taxi");
+        assert!(s.asked.is_none());
+        s.release("life");
+        assert!(matches!(s.asked.take(), Some(Ask::Back)));
+        // Once only.
+        s.release("life");
+        assert!(s.asked.is_none());
+        // A plain change since then is nobody's: it stays, as it always did.
+        s.ask(Ask::Become(3, None), Some("life"));
+        s.ask(Ask::Become(4, None), None);
+        s.release("life");
+        assert!(matches!(s.asked.take(), Some(Ask::Become(4, None))));
+    }
 
     #[test]
     fn same_model_respawn_can_receive_style_but_is_not_our_borrowed_ped() {
