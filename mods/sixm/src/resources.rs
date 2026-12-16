@@ -2987,7 +2987,36 @@ fn car_api(vm: &Vm, m: &Mod) -> Result<(), String> {
             _ => return Err(mlua::Error::runtime("car.engine: true, false, or nil to release")),
         };
         Ok(crate::car_lights::ask_engine(&mm, &owner, on))
+    })?;
+    let mm = m.clone();
+    vm.function("car", "drive", move |lua, ()| {
+        let Some((speed, inputs)) = car_drive(&mm) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        t.set("speed", speed)?;
+        if let Some(i) = inputs {
+            t.set("throttle", i.throttle)?;
+            t.set("brake", i.brake)?;
+            t.set("handbrake", i.handbrake)?;
+        }
+        Ok(Value::Table(t))
     })
+}
+
+/// `car.drive()`: the car our player drives, read now: its speed (m/s, never
+/// negative) and, for a road car or bike, what its controls are doing (the
+/// car's own, so any key or pad bound to them). None on foot, in another
+/// seat, or where the seat can't be read.
+fn car_drive(m: &Mod) -> Option<(f32, Option<larp_net::DriverInputs>)> {
+    let me = game::player_ped(m)?;
+    let veh = crate::world::vehicle_of(m, me)?;
+    if crate::drive::local_driver_now(m, veh) != Some(true) {
+        return None;
+    }
+    let speed = crate::world::speed(m, veh);
+    let speed = if speed.is_finite() { speed.max(0.0) } else { 0.0 };
+    // Not for aircraft and boats: their controls aren't read.
+    let inputs = crate::world::model_of(m, veh).and_then(|model| crate::drive::read_inputs(m, veh, model));
+    Some((speed, inputs))
 }
 
 fn indicator_name(mode: crate::vehicle_lights::IndicatorMode) -> &'static str {
@@ -3765,6 +3794,7 @@ mod input_tests {
             assert(car.engine(false) == false)
             assert(car.engine(true) == false)
             assert(car.lights() == nil)
+            assert(car.drive() == nil)
             -- letting go is never refused
             assert(car.lights({}) == true)
             assert(car.engine() == true)
