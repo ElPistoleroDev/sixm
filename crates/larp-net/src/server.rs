@@ -517,6 +517,8 @@ struct Hub {
     voice_policy: Option<VoicePolicy>,
     scripts: Option<Arc<dyn Scripts>>,
     grants: BTreeMap<u32, handoff::Grant>,
+    /// Held cars that went, for their resources to hear (`take_held_gone`).
+    held_gone: Vec<handoff::Gone>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
     /// Zones whose games share none of their own people, traffic and parked
@@ -561,7 +563,15 @@ impl Hub {
     }
 
     fn remove_object(&mut self, id: u32) -> Option<NetObject> {
-        self.grants.remove(&id);
+        self.remove_object_why(id, Some("gone"))
+    }
+
+    /// As [`Self::remove_object`]; a held car's resource is told `why` it
+    /// went (none: the resource itself is stopping).
+    fn remove_object_why(&mut self, id: u32, why: Option<&'static str>) -> Option<NetObject> {
+        if let Some(grant) = self.grants.remove(&id) {
+            if let Some(why) = why { self.note_gone(grant, id, why) }
+        }
         self.object_relays.remove(&id);
         self.objects.remove(&id)
     }
@@ -1540,6 +1550,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         world_rest: 0,
         next_object: 1,
         grants: BTreeMap::new(),
+        held_gone: Vec::new(),
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
         quiet_zones: Default::default(),

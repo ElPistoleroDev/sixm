@@ -1938,6 +1938,35 @@ mod tests {
         driver.enroll_street(session,1,99,[0.;3],0.);
         assert_eq!(wait_for(&driver,|v|v.street_denied==Some(1)).street_denied,Some(1));assert!(driver.view().objects.is_empty());
     }
+    /// A resource hears which of its held cars went and why, once; another
+    /// resource hears only its own, and a stopping one hears nothing.
+    #[test]
+    fn a_resource_hears_why_its_held_cars_went() {
+        let (_rt, server, addr) = serve();
+        let c = Client::connect(&addr, "holder", Identity::generate().unwrap()).unwrap();
+        let id = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+        c.send_state(PlayerState { seq: 1, pos: [1.0, 2.0, 3.0], ..PlayerState::default() });
+        let (h, mine, other) = (server.handle(), std::sync::Arc::new(()), std::sync::Arc::new(()));
+        let mut first = None;
+        until(|| {
+            first = h.spawn_held_car(&mine, id, 7);
+            first.is_some()
+        });
+        let first = first.unwrap();
+        assert!(h.take_held_gone(&mine).is_empty());
+        let second = h.spawn_held_car(&mine, id, 7).unwrap();
+        assert_eq!(h.take_held_gone(&mine), vec![(first, id, "replaced")]);
+        assert!(h.take_held_gone(&mine).is_empty(), "told once");
+        let theirs = h.spawn_held_car(&other, id, 7).unwrap();
+        assert!(h.remove_held_car(&mine, id));
+        assert!(h.remove_object(theirs));
+        assert_eq!(h.take_held_gone(&mine), vec![(second, id, "removed")]);
+        h.spawn_held_car(&mine, id, 7).unwrap();
+        h.stop_cars(&mine);
+        assert!(h.take_held_gone(&mine).is_empty(), "a stopping resource is not told");
+        assert_eq!(h.take_held_gone(&other), vec![(theirs, id, "gone")]);
+    }
+
     /// Headless end-to-end transport smoke test: no game or public server.
     /// This proves identity and delivered moves, not native vehicle physics.
     #[test]
