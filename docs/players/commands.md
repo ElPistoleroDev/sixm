@@ -126,6 +126,7 @@ commands you don't understand.
 | `share` | `[model [metres]]` | Request a shared vehicle, normally 6 m ahead. |
 | `drop` | `object-id` | Ask to remove a shared object; only its owner may. |
 | `vehicles` | none | Inspect parked vehicle handling. |
+| `sweep` | `[radius]` | Whether the game's own vehicles are being taken away (with `ambient = false`, or in a race without traffic), what the last look took and why the others stayed. With a radius in metres, each vehicle within it, nearest first (up to 20): model, distance, speed, population type and what the sweep makes of it. |
 | `paint` | `[#player]` or `@object` | Read vehicle paint slots if supported. Defaults to your current vehicle. |
 | `npcs` | none | Report shared population state. |
 | `peds` | none | Inspect pedestrian handling. |
