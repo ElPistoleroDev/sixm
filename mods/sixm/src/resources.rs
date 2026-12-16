@@ -766,6 +766,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::world_props::release(name);
     crate::scene_objects::release(name);
     crate::text_labels::release(name);
+    crate::world_marks::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -785,6 +786,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::world_props::release(name);
     crate::scene_objects::release(name);
     crate::text_labels::release(name);
+    crate::world_marks::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -2759,6 +2761,18 @@ impl Runtime {
             crate::text_labels::set(&owner, want);
             Ok(true)
         })?;
+        // Rings lying in the world, and a line of help in the corner.
+        let owner = b.name.clone();
+        vm.function("rings", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::world_marks::parse(&t)?,
+                None => Vec::new(),
+            };
+            crate::world_marks::set(&owner, want);
+            Ok(true)
+        })?;
+        let owner = b.name.clone();
+        vm.function("hint", "set", move |_, text: Option<String>| Ok(crate::world_marks::hint(&owner, text.as_deref()).is_some()))?;
         // Objects and people this resource places, made by each game for itself.
         let owner = b.name.clone();
         vm.function("scene", "objects", move |_, list: Option<Table>| {

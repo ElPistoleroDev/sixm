@@ -389,6 +389,7 @@ pub fn end_tick(m: &Mod) {
                 || crate::voice::badge()
                 || !u.toasts.is_empty()
                 || u.race_hud.is_some()
+                || crate::world_marks::any()
                 || crate::nui_frames::any(),
             !u.plates().is_empty(),
             u.plates_alone && !u.plates_new,
@@ -1024,6 +1025,9 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         // Not over a page or the console.
         if !screen && let Some(hud) = &u.race_hud {
             race_hud::paint(ui, hud);
+        }
+        if !screen {
+            crate::world_marks::paint(ui);
         }
         if let Some((key, until)) = &u.notice {
             let left = until.saturating_duration_since(std::time::Instant::now());
