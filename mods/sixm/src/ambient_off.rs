@@ -61,6 +61,7 @@ fn verdict(p: Person, seated: bool) -> Verdict {
 /// A person sixm, a player or the server has a claim on.
 fn claimed(g: Guid, player: Guid, model: u64, at: Vector3) -> bool {
     g == player
+        || world::delete_asked(g)
         || puppets::is_puppet(g)
         || crate::skin::is_own(g)
         || crate::objects::is_object(g)
@@ -134,6 +135,20 @@ fn riders(passengers: Option<i32>, mut seat: impl FnMut(i32) -> Option<Option<Gu
         all.extend(seat(index)?);
     }
     Some(all)
+}
+
+/// Whether nobody in `car` is a player, another player's copy, the server's
+/// or a script's: `None` when a seat, or who sits in it, cannot be read.
+pub(crate) fn riders_unclaimed(m: &Mod, car: Guid, player: Guid) -> Option<bool> {
+    let passengers = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int());
+    for g in riders(passengers, |seat| world::seat_occupant(m, car, seat))? {
+        let model = world::model_of(m, g).filter(|model| *model != 0)?;
+        let at = game::coords(m, g)?;
+        if claimed(g, player, model, at) {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// Before the vehicle sweep takes `car`: the game's own people in it go with

@@ -730,6 +730,10 @@ impl DeleteLedger {
     /// Bounded: the oldest request is forgotten first.
     const MAX: usize = 512;
     pub(crate) const fn new() -> Self { Self { asked: Vec::new() } }
+    /// Whether `entity` was asked for within [`Self::AGAIN_AFTER`].
+    pub(crate) fn asked_lately(&self, entity: Guid, now: std::time::Instant) -> bool {
+        self.asked.iter().any(|(g, at)| *g == entity && now.saturating_duration_since(*at) < Self::AGAIN_AFTER)
+    }
     /// Whether `entity` may be asked for now, noting it if so.
     pub(crate) fn may_ask(&mut self, entity: Guid, now: std::time::Instant) -> bool {
         self.asked.retain(|(_, at)| now.saturating_duration_since(*at) < Self::AGAIN_AFTER);
@@ -757,12 +761,31 @@ mod delete_ledger_tests {
         assert!(l.may_ask(a, t + DeleteLedger::AGAIN_AFTER));
     }
     #[test]
+    fn an_entity_asked_for_is_known_until_the_wait_is_over() {
+        let mut l = DeleteLedger::new();
+        let t = Instant::now();
+        let a = Guid { low: 1, high: 2 };
+        assert!(!l.asked_lately(a, t));
+        assert!(l.may_ask(a, t));
+        assert!(l.asked_lately(a, t + Duration::from_secs(9)));
+        assert!(!l.asked_lately(a, t + DeleteLedger::AGAIN_AFTER));
+        assert!(!l.asked_lately(Guid { low: 3, high: 2 }, t));
+    }
+    #[test]
     fn the_ledger_stays_bounded() {
         let mut l = DeleteLedger::new();
         let t = Instant::now();
         for i in 0..2000u64 { assert!(l.may_ask(Guid { low: i, high: 1 }, t)); }
         assert!(l.asked.len() <= DeleteLedger::MAX);
     }
+}
+
+/// Whether sixm asked the game to delete `entity` lately. The game takes
+/// several frames to remove it and the entity is still listed meanwhile: a
+/// sweep that finds it there must leave it alone (hiding, freezing or seating
+/// on an entity being torn down is not safe).
+pub(crate) fn delete_asked(entity: Guid) -> bool {
+    DELETES.lock().unwrap_or_else(|e| e.into_inner()).asked_lately(entity, std::time::Instant::now())
 }
 
 /// Return ownership to the engine when unloading cannot keep a retirement
