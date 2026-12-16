@@ -794,6 +794,21 @@ fn solid(m: &Mod, ours: larp_mod_api::Guid, other: larp_mod_api::Guid) {
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 const SWEEP_REACH: f32 = 300.0;
 const SWEEP_MOST: usize = 4;
+/// The farthest the game's own vehicles (and people) are deleted from the
+/// player, when deleting is on at all (`clearing on`). Most of what the
+/// sweep took (2026-12-16, before each crash) was far off: the game's report
+/// counted 111 of its 154 vehicles in its cheapest far-off form
+/// ("superdummy") and none in full ("real"). Such a vehicle is a lighter
+/// record the game's traffic and parking keep moving and swap in and out by
+/// themselves, and deleting one under them is the prime suspect for the
+/// crash a second later. Whether a vehicle is in that form cannot be read
+/// here (no checked native, and `IS_ENTITY_ON_SCREEN` is not checked
+/// either), so near is the stand-in: close to the player is where the game
+/// keeps vehicles in full. It is not a proof: the same report had no full
+/// vehicle at all with the player on foot.
+pub(crate) const CLEAR_NEAR: f32 = 50.0;
+// Only the near part of what the sweep counts is ever deleted.
+const _: () = assert!(CLEAR_NEAR < SWEEP_REACH);
 /// The game made a model the sweep had just taken away again and again
 /// (2026-12-16: the same models 3 to 8 a second for 16 minutes, then the game
 /// crashed). Cleared this often within [`CHURN_WINDOW`], a model is left alone
@@ -854,6 +869,8 @@ pub(crate) enum Stay {
     Unread,
     /// Its model keeps coming back: left alone for a while.
     Back,
+    /// Farther than [`CLEAR_NEAR`]: likely the game's far-off form.
+    Far,
 }
 
 impl Stay {
@@ -870,6 +887,7 @@ impl Stay {
             Self::Rider => "rider",
             Self::Unread => "unread",
             Self::Back => "comes back",
+            Self::Far => "far",
         }
     }
 }
@@ -980,6 +998,8 @@ pub(crate) struct SweepNote {
     at: Option<Instant>,
     /// The game's list of vehicles could not be read: nothing was looked at.
     unknown: bool,
+    /// Deleting is off (`clearing on` turns it on): only counted.
+    counting: bool,
     near: usize,
     cleared: usize,
     /// Not looked at: the look's most were cleared first.
@@ -1003,6 +1023,13 @@ impl SweepNote {
         let Some(at) = self.at else { return "no look yet".into() };
         if self.unknown {
             return "the game's vehicle list could not be read: nothing cleared".into();
+        }
+        if self.counting {
+            return format!(
+                "last look {:.1} s ago: {} within {SWEEP_REACH:.0} m, none cleared (deleting the game's own is off; `clearing on` to test it)",
+                now.saturating_duration_since(at).as_secs_f32(),
+                self.near
+            );
         }
         let stayed: Vec<String> = self.stayed.iter().map(|(why, n)| format!("{} {n}", why.name())).collect();
         let types: Vec<String> = self.types.iter().map(|(t, n)| format!("{t}x{n}")).collect();
@@ -1198,7 +1225,7 @@ impl RaceCar {
         let free_roam = !crate::story::active(m) && crate::world::screen_faded_in(m);
         self.sweep_off = sweep_off(lock.map(|l| l.traffic), ambient, free_roam);
         if sweeps(lock.map(|l| l.traffic), ambient, free_roam) {
-            self.sweep_traffic(m, ambient == Some(false));
+            self.sweep_traffic(m, ambient == Some(false), crate::npcs::deletes_games_own());
         }
         if self.car.is_none() && self.ghosted.is_empty() && !self.ghost && self.held.is_none() {
             return;
@@ -1314,7 +1341,9 @@ impl RaceCar {
     /// `ambient = false`. The last car the player drove stays. Taken away the way sixm retires
     /// its copies (hidden and frozen now, deleted a few at a time). With
     /// `riders` (the server's ambient is off) the game's own people in them go too.
-    fn sweep_traffic(&mut self, m: &Mod, riders: bool) {
+    /// Without `delete` ([`crate::npcs::deletes_games_own`], off unless asked)
+    /// it only counts what the game makes, for `sweep`.
+    fn sweep_traffic(&mut self, m: &Mod, riders: bool, delete: bool) {
         let now = Instant::now();
         if self.swept_at.is_some_and(|t| now.saturating_duration_since(t) < SWEEP_EVERY) {
             return;
@@ -1336,6 +1365,11 @@ impl RaceCar {
         self.churn.forget_old(now);
         self.churn.look(now, near.iter().map(|(_, g, _)| *g).collect());
         let mut note = SweepNote { at: Some(now), near: near.len(), ..SweepNote::default() };
+        if !delete {
+            note.counting = true;
+            self.sweep_note = note;
+            return;
+        }
         if self.churn.paused(now).is_some() {
             note.later = near.len();
             self.sweep_note = note;
@@ -1343,7 +1377,11 @@ impl RaceCar {
         }
         let mut cleared = Vec::new();
         let mut said = Vec::new();
-        for (_, g, at) in near {
+        for (far, g, at) in near {
+            if far > CLEAR_NEAR {
+                note.stay(Stay::Far, None);
+                continue;
+            }
             if cleared.len() >= SWEEP_MOST || self.churn.paused(now).is_some() {
                 note.later += 1;
                 continue;
@@ -1419,7 +1457,11 @@ impl RaceCar {
         let now = Instant::now();
         let mut out = format!(
             "Ambient sweep: {} | {} | {} | {} cleared since joining",
-            self.sweep_off.map_or("on".to_owned(), |why| format!("off ({why})")),
+            match self.sweep_off {
+                Some(why) => format!("off ({why})"),
+                None if !crate::npcs::deletes_games_own() => "counting only".to_owned(),
+                None => format!("on, deleting within {CLEAR_NEAR:.0} m"),
+            },
             self.sweep_note.line(now),
             self.churn.line(now),
             self.swept
@@ -1436,6 +1478,7 @@ impl RaceCar {
         let total = near.len();
         for (far, g, at) in near.into_iter().take(20) {
             let (stay, population) = self.stays(m, g, at, me, mine);
+            let stay = if far > CLEAR_NEAR { Some(Stay::Far) } else { stay };
             out += &format!(
                 "\n{:x} {far:.0} m {:.1} m/s type {}: {}",
                 crate::world::model_of(m, g).unwrap_or(0),
@@ -1885,6 +1928,8 @@ mod tests {
         note.stay(Stay::Type, Some(7));
         note.stay(Stay::Type, Some(7));
         assert_eq!(note.line(t), "last look 0.0 s ago: 5 within 300 m, 2 cleared, 0 for the next look; stayed: shared 1, type 2 (types 7x2)");
+        let counting = SweepNote { at: Some(t), near: 9, counting: true, ..SweepNote::default() };
+        assert_eq!(counting.line(t), "last look 0.0 s ago: 9 within 300 m, none cleared (deleting the game's own is off; `clearing on` to test it)");
     }
 
     #[test]

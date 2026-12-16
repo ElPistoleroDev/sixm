@@ -1,4 +1,5 @@
-//! People of the game's own, taken away while the server's `ambient` is off.
+//! People of the game's own, taken away while the server's `ambient` is off,
+//! only after `clearing on` ([`npcs::deletes_games_own`]).
 //!
 //! The caps ([`crate::npcs`]) only ask the game for no new people. Some come
 //! anyway (seen 2026-12-15, a player alone on a server with `ambient = false`),
@@ -14,8 +15,9 @@ use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 
 use crate::{npcs, puppets, world};
 
-/// As far as the vehicle sweep looks, and as many at a time.
-const REACH: f32 = 300.0;
+/// As far as people are taken ([`crate::race::CLEAR_NEAR`], as vehicles), and
+/// as many at a time.
+const REACH: f32 = crate::race::CLEAR_NEAR;
 const MOST: usize = 8;
 /// The least time between two log lines, and the most kinds in one.
 const SAY_EVERY: Duration = Duration::from_secs(10);
@@ -106,7 +108,7 @@ fn consider(m: &Mod, g: Guid, player: Guid, at: Vector3, seated: bool) -> bool {
 /// From the population's look, alone or not: the nearest people on foot go
 /// first. Free roam with the screen faded in is the caller's to check.
 pub(crate) fn clear_people(m: &Mod, player: Guid, here: Vector3) {
-    if !npcs::clearing() {
+    if !npcs::deletes_games_own() {
         return;
     }
     let mut near: Vec<(f32, Guid, Vector3)> = crate::pool::peds().unwrap_or_default().into_iter()
@@ -154,7 +156,7 @@ pub(crate) fn riders_unclaimed(m: &Mod, car: Guid, player: Guid) -> Option<bool>
 /// Before the vehicle sweep takes `car`: the game's own people in it go with
 /// it. Anyone else is put beside it, as ever.
 pub(crate) fn clear_riders(m: &Mod, car: Guid, player: Guid) {
-    if !npcs::clearing() || !crate::story::free(m) {
+    if !npcs::deletes_games_own() || !crate::story::free(m) {
         return;
     }
     let passengers = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int());

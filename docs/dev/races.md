@@ -122,8 +122,9 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    refused, and the script is not told) is asked again every 2 s, up to six times, and then the racer
    is told to leave and join again; on build 190 they had to do that by hand. A move ends on arrival, settled or not, and at GO: seated during the settle, a racer may drive off before it ends, and a move asked again then would put them back at the start. The client also
    holds the race's time (clock stopped), weather and no traffic through `race.world`, for that game only.
-   No traffic means the game makes none, and the host takes away the game's own vehicles (traffic,
-   parked cars, the airport's planes) within 300 m of the racer, nearest first, up to four a second (a model the game keeps making again is left alone for five minutes, and after 120 in a minute the clearing rests for two). It keeps the last
+   No traffic means the game is asked to make none. Only after `clearing on` in F9 (off at first: deleting
+   them crashed the game) the host takes away the game's own vehicles (traffic,
+   parked cars, the airport's planes) within 50 m of the racer, nearest first, up to four a second (a model the game keeps making again is left alone for five minutes, and after 120 in a minute the clearing rests for two). It keeps the last
    car the player sat in that is not shared (their own, left at the start): their own cars read the
    same population types as the game's, so the type alone does not tell them apart.
    The race's zone also takes none of the racers' street life (`set_zone_ambient(zone, false)` when the
