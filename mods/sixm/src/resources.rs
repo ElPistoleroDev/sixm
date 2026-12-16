@@ -224,6 +224,8 @@ struct Shared {
     hidden_icons: BTreeMap<String, crate::map_icons::Want>,
     /// The organizers the race resource asked for (`race.organizers`).
     race_organizers: Vec<crate::race_organizers::Want>,
+    /// The people each resource placed (`scene.peds`), by resource name.
+    scene_peds: BTreeMap<String, Vec<crate::race_organizers::Want>>,
     /// The words of the game's interaction on each organizer
     /// (`race.organizer_prompt`), and the organizer (from 1) whose
     /// interaction was pressed since the script last looked.
@@ -762,6 +764,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::watch_cam::release(name);
     crate::screen_fx::release(name);
     crate::world_props::release(name);
+    crate::scene_objects::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -779,6 +782,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::watch_cam::release(name);
     crate::screen_fx::release(name);
     crate::world_props::release(name);
+    crate::scene_objects::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -858,6 +862,8 @@ struct Runtime {
     /// The game's own icons kept off the map for `map.hide_icons`.
     map_icons: crate::map_icons::MapIcons,
     race_organizers: crate::race_organizers::Organizers,
+    /// The people of `scene.peds`, all resources together, made as the race's organizers are.
+    scene_peds: crate::race_organizers::Organizers,
     /// The game prompt shown for the race resource (handle, words), and how
     /// the focused organizer was last seen.
     race_prompt: Option<(i32, (String, u32))>,
@@ -1149,6 +1155,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Default::default() };
             crate::low_fps::span("map icons", || rt.map_icons.tick(hidden));
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
+            let people: Vec<crate::race_organizers::Want> = s.scene_peds.values().flatten().copied().take(crate::race_organizers::MOST).collect();
+            rt.scene_peds.tick(m, !people.is_empty(), &people, None);
         }
         {
             let mut s = rt.shared.borrow_mut();
@@ -1316,6 +1324,7 @@ pub fn stop_all(m: &Mod) {
         rt.map_marks.clear(m);
         rt.map_icons.clear();
         rt.race_organizers.clear(m);
+        rt.scene_peds.clear(m);
         rt.race_car.clear(m);
         rt.god.clear(m);
         crate::list_menu::close(m);
@@ -1340,7 +1349,10 @@ pub fn stop_all(m: &Mod) {
 /// Sixm unloading: every resource stopped, and nothing left for a next tick.
 pub fn unload(m: &Mod) {
     stop_all(m);
-    with_rt(|rt| rt.race_organizers.unload(m));
+    with_rt(|rt| {
+        rt.race_organizers.unload(m);
+        rt.scene_peds.unload(m);
+    });
 }
 
 /// `mod sixm sweep [radius]`.
@@ -1714,6 +1726,8 @@ impl Runtime {
         crate::combat::release_hold(name);
         // And the look it gave the player.
         crate::skin::release(name);
+        // And the people it placed.
+        s.scene_peds.remove(name);
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             s.race_organizers.clear();
@@ -2732,6 +2746,42 @@ impl Runtime {
         vm.function("props", "show", move |_, (x, y, z, radius, model): (f32, f32, f32, f32, String)| {
             let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
             Ok(crate::world_props::show(&mm, &owner, at, radius, model))
+        })?;
+        // Objects and people this resource places, made by each game for itself.
+        let owner = b.name.clone();
+        vm.function("scene", "objects", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::scene_objects::parse(&t)?,
+                None => Vec::new(),
+            };
+            crate::scene_objects::set(&owner, want);
+            Ok(true)
+        })?;
+        let (owner, shared, supported) = (b.name.clone(), self.shared.clone(), crate::race::supported(m));
+        vm.function("scene", "peds", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::race_organizers::parse(&t)?,
+                None => Vec::new(),
+            };
+            if !supported { return Ok(false); }
+            let mut sh = shared.borrow_mut();
+            if want.is_empty() { sh.scene_peds.remove(&owner); } else { sh.scene_peds.insert(owner.clone(), want); }
+            Ok(true)
+        })?;
+        // The gameplay camera, relative to our own character (degrees).
+        let mm = m.clone();
+        vm.function("camera", "relative", move |_, ()| {
+            Ok((crate::camera_kick::pitch(&mm), crate::camera_kick::heading(&mm)))
+        })?;
+        let mm = m.clone();
+        vm.function("camera", "set_relative", move |_, (pitch, heading): (Option<f32>, Option<f32>)| {
+            if pitch.is_some_and(|v| !v.is_finite() || v.abs() > 90.0) || heading.is_some_and(|v| !v.is_finite() || v.abs() > 360.0) {
+                return Err(mlua::Error::runtime("camera.set_relative: pitch -90 to 90, heading -360 to 360"));
+            }
+            Ok(match crate::camera_kick::set(&mm, pitch, heading) {
+                Ok(done) => (done, None),
+                Err(why) => (false, Some(why.to_owned())),
+            })
         })?;
         // Our own character's weapons and ammo, as a server's inventory says.
         let mm = m.clone();

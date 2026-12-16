@@ -105,6 +105,7 @@ apply, including permissions on commands sent through `execute`.
 | `waypointprobe` | `[status]` | For testing: tries the three natives that may set the map's waypoint, one after another, and says which one did (`status` shows the answer). Not checked in the game yet. |
 | `armourprobe` | `[amount/status]` | For testing: tries the four natives that may give your character armour (default 50), one after another, and says which one changed it (`status` shows the answer). Not checked in the game yet. |
 | `weaponprobe` | `[weapon hex/status]` | For testing: gives you the weapon (default the pistol), sets its ammo and reads it back, then tries the natives that may take one weapon or every weapon away, giving it back between tries, and says which one did (`status` shows the answer). Not checked in the game yet. |
+| `camprobe` | `[status]` | For testing: calls each native that may turn the gameplay camera and shows its pitch and heading before and after, to learn which one does. Not checked in the game yet. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |
 | `settings` | none | Open SixM settings, even when a server's script takes `/settings` in chat. |
 | `rebinds` | none | Open bindings, even when a server's script takes `/rebinds` in chat. |

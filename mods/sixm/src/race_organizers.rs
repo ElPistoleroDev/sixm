@@ -19,7 +19,7 @@ use crate::world;
 /// the script names no model.
 pub(crate) const DEFAULT_MODEL: u64 = 0x0c61_2b03_bf8b_de40;
 /// The most organizers asked for at once.
-const MOST: usize = 64;
+pub(crate) const MOST: usize = 64;
 /// Made within this many metres of the player, taken away past `FAR`.
 const NEAR: f32 = 120.0;
 const FAR: f32 = 160.0;
