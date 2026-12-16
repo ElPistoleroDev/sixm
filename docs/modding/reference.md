@@ -144,6 +144,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `ui.hide` | `surface` | Void. Only clears a panel still owned by this resource. | `ui.hide("left")` |
 | `ui.game_notice` | `kind, title, line?, seconds?` | The game's own notice: `big` (the headline in the middle, `line` under it), `toast` (a line on the right), `tip` (a box on the left), `card` (top right, `line` under the title) or `banner`. Posted next frame, in place of this resource's last one of that kind; up to 200 bytes a field, 30 s. True when this build has them; false means use `ui.notify`. An unknown kind raises. | `ui.game_notice("big", "GO!", "airport")` |
 | `map.marks` | `list` or nil | Client. This resource's marks on the map, as `race.marks` takes them: up to 20 `{x,y,z,kind,label?,icon?}`; kind `next` or `finish` (each such mark, from any resource, gets its own checkpoint beam with its blip), `after`, `grid`, `start`, `organizer` or `place` (blips; `place` is a plain point for anything that isn't a race); label up to 32 characters. `icon` is the sprite drawn on any kind but `next` and `finish`: its name (some are listed below the table), or its hash as a string (`"0x7FEC961B"` is the race flag); one the game doesn't have shows no picture. On the big map the game draws small blips as plain squares until you zoom in, as it does for its own shops. Builds from before `icon` ignore it and raise on `place`. Only this player sees them. Nil or an empty list takes them off; they go when the resource stops. All resources share the 20 the game is given, in resource-name order. Boolean: false if unsupported (show the place another way). | `map.marks({{x=1,y=2,z=3,kind="place",label="Guns",icon="blip_store_gun"}})` |
+| `map.hide_icons` | `list` or nil | Client, online only. Kinds of the game's own map icons this resource keeps off this player's map and minimap: up to 32 sprites, each a name or a `0x` hash as for a mark's `icon` (see [below the table](#hiding-the-games-own-map-icons)). Each call replaces this resource's list; nil or an empty list gives them back, and so does the resource stopping. Boolean: false in story mode and on a game build SixM doesn't know, where nothing is hidden. More than 32, or a name that can't be one, raises. | `map.hide_icons({"0xFA375633"})` |
 | `health.set` | `n` | Client. Sets this player's own health to `n`, a number from 0 to 100000, capped at the character's maximum. A number above 0 is at least 1, so only `0` kills. Returns the health read back, or false in story mode, during a race, when the character's maximum cannot be read, or on a player who is dead, except `health.set(0)`, which leaves them dead and returns 0 (use `health.revive` to bring them back). `0` kills: the death is reported as any other (the server gets `died`), and the automatic respawn follows unless a resource holds it. A number out of range (negative, NaN, huge) raises. | `health.set(50)` |
 | `health.revive` | `x?, y?, z?` | Client. Brings this player back from a death with full health, where they lie or at `x, y, z` (all three or none, each within 100000 of the origin; a part of a point raises). Seen as a normal respawn: the server gets `respawned` once and no automatic respawn follows. Boolean: false if the player is alive, in story mode or in a race, or the game did not bring them back. | `health.revive()` |
 | `health.hold` | `on` | Client. `true` keeps this player down after a death instead of the automatic respawn after 5 s, until the resource calls `health.hold(false)`. A revive does not end a hold, so a hold not let go keeps the next death down too. Each death is kept down for at most 10 minutes, then the normal respawn comes. The hold goes when the resource stops or fails to start, when the player disconnects, and when the player's ped changes (another character or a model change); one resource letting go leaves another's hold. Boolean: false if there is no player yet. | `health.hold(true)` |
@@ -175,6 +176,27 @@ their hashes: `blip_ambient_atm`, `blip_ambient_bar`, `blip_ambient_bus_stop`, `
 `blip_car`, `blip_location_train_station`, `blip_store_bar`, `blip_store_barber`, `blip_store_clothes`,
 `blip_store_convenience`, `blip_store_electronics`, `blip_store_food`, `blip_store_gas_station`, `blip_store_gun`,
 `blip_store_pawn`, `blip_store_tattoo`.
+
+### Hiding the game's own map icons
+
+`map.hide_icons` goes by the picture (sprite), wherever on the map it is. To find one, stand beside the icon
+and type `blipstyle list 10` in F9: the nearest lines give the `sprite`. The style is not used, as the game
+puts one style on different places (`B10E6543` is on electronics shops and tattoo shops).
+
+Icons go within about a second or two. Some always stay: marks and blips SixM made for scripts, other players'
+markers, your own arrow, and an icon the game seems to have your waypoint on (until the waypoint goes). An icon
+also stays when the game gives its place's id to an icon with another picture, since both would go. `blips` in
+F9 says how many ids were hidden and how many were left alone for that.
+
+Read off the game's map (build 1.0.2.1), names not known:
+
+| Sprite | Icon |
+|---|---|
+| `0xFA375633` | pink circle with "AG" (read standing on it) |
+| `0xF31B2A2A` | **unconfirmed:** probably the gold badge with a rooster |
+
+Not checked in the game yet: hiding itself, and whether the waypoint's own mark can be listed. Don't list a
+sprite you haven't matched to its icon.
 
 Surfaces: `left`/`menu` or `hud`/`right`. Width clamped to 4–120 columns. Up to 40 rows like `{band="title", spans={{0,"Score","good"}}}`. Bands: plain (default), title, selected, rule, head. First 32 spans per row: column 0–200, text up to 200 characters, optional colour (text, heading, dim, value, good, warn, accent, red or `{r,g,b}` with channels 0–255). Prefer ASCII for the fallback renderer.
 

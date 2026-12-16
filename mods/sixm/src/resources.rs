@@ -219,6 +219,9 @@ struct Shared {
     /// What each other resource asked the map to show (`map.marks`), by
     /// resource name.
     map_marks: std::collections::BTreeMap<String, Vec<crate::race::Mark>>,
+    /// The sprites of the game's own icons each resource keeps off the map
+    /// (`map.hide_icons`), by resource name.
+    hidden_icons: BTreeMap<String, Vec<u32>>,
     /// The organizers the race resource asked for (`race.organizers`).
     race_organizers: Vec<crate::race_organizers::Want>,
     /// The words of the game's interaction on each organizer
@@ -350,6 +353,7 @@ impl Shared {
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
         self.map_marks.remove(owner);
+        self.hidden_icons.remove(owner);
         crate::combat::release_hold(owner);
     }
 
@@ -555,6 +559,44 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
     })
 }
 
+/// `map.hide_icons(list)`: the game's own map icons this resource keeps off
+/// the map, by their sprites (a name or a `0x` hash, as a mark's `icon`). Nil
+/// or an empty list gives them back. True when this build can; false: the
+/// icons stay (also in story mode).
+fn hide_icons(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("map", "hide_icons", move |_, list: Option<Vec<String>>| {
+        let list = list.unwrap_or_default();
+        if list.len() > crate::map_icons::MAX_SPRITES {
+            let most = crate::map_icons::MAX_SPRITES;
+            return Err(mlua::Error::runtime(format!("map.hide_icons: at most {most} icons")));
+        }
+        let sprites = list
+            .iter()
+            .map(|s| crate::race::icon(s))
+            .collect::<Result<Vec<u32>, String>>()
+            .map_err(mlua::Error::runtime)?;
+        if !supported {
+            return Ok(false);
+        }
+        let mut sh = shared.borrow_mut();
+        if sprites.is_empty() {
+            sh.hidden_icons.remove(&owner);
+        } else {
+            sh.hidden_icons.insert(owner.clone(), sprites);
+        }
+        Ok(true)
+    })
+}
+
+/// Every resource's `map.hide_icons` together, each sprite once, in order.
+fn icons_to_hide(by_resource: &BTreeMap<String, Vec<u32>>) -> Vec<u32> {
+    let mut all: Vec<u32> = by_resource.values().flatten().copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
 /// The most `health.set` takes before the ped's own maximum caps it.
 const HEALTH_LIMIT: f64 = 100_000.0;
 /// The farthest from the origin on any axis `health.revive` takes a point.
@@ -742,6 +784,8 @@ struct Runtime {
     race_marks: crate::race::RaceMarks,
     /// The game's blips and checkpoints for `map.marks`, all resources together.
     map_marks: crate::race::RaceMarks,
+    /// The game's own icons kept off the map for `map.hide_icons`.
+    map_icons: crate::map_icons::MapIcons,
     race_organizers: crate::race_organizers::Organizers,
     /// The game prompt shown for the race resource (handle, words), and how
     /// the focused organizer was last seen.
@@ -1031,6 +1075,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
             let mine = crate::race::merged(&s.map_marks);
             rt.map_marks.tick(m, !mine.is_empty(), &mine);
+            let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Vec::new() };
+            crate::low_fps::span("map icons", || rt.map_icons.tick(hidden));
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
         }
         {
@@ -1173,6 +1219,7 @@ pub fn stop_all(m: &Mod) {
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
         rt.map_marks.clear(m);
+        rt.map_icons.clear();
         rt.race_organizers.clear(m);
         rt.race_car.clear(m);
         rt.god.clear(m);
@@ -1203,7 +1250,7 @@ pub fn unload(m: &Mod) {
 
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
-    with_rt(|rt| format!("{} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_organizers.report(), rt.race_car.report()))
+    with_rt(|rt| format!("{} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))
 }
 
 pub fn report() -> String {
@@ -1559,6 +1606,8 @@ impl Runtime {
         }
         // Its map marks go with it; the next tick takes them off the map.
         s.map_marks.remove(name);
+        // And the game's icons it kept off it come back.
+        s.hidden_icons.remove(name);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
         if name == crate::race::RESOURCE {
@@ -2298,6 +2347,7 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        hide_icons(vm, &self.shared, crate::map_icons::supported() && crate::story::free(m))?;
         health_calls(vm, m)?;
 
         // `ui.game_notice(kind, title, line?, seconds?)`: the game's own
@@ -3106,7 +3156,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, map_marks, revive_point, run_started, weapon_hex,
+        health_amount, hide_icons, icons_to_hide, input_claims, map_marks, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3506,6 +3556,38 @@ mod input_tests {
         for (name, mode) in [("off", IndicatorMode::Off), ("right", IndicatorMode::Right), ("hazard", IndicatorMode::Hazard)] {
             assert_eq!(parse(&format!("return {{indicators = '{name}'}}")).unwrap().indicators, Some(mode));
         }
+    }
+
+    #[test]
+    fn hidden_icons_are_each_resources_until_given_back() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = |name: &str| {
+            let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+            hide_icons(&vm, &shared, true).unwrap();
+            vm
+        };
+        let (a, b) = (vm("rp"), vm("shops"));
+        a.load("a", r#"assert(map.hide_icons({"0x2", "blip_store_gun"}) == true)"#).unwrap();
+        b.load("b", r#"assert(map.hide_icons({"0x2", "0x1"}) == true)"#).unwrap();
+        let gun = crate::script_markers::joaat("blip_store_gun");
+        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons), [1, 2, gun]);
+        // A bad list changes nothing.
+        assert!(a.load("bad", r#"map.hide_icons({""})"#).is_err());
+        assert!(a.load("many", r#"map.hide_icons(table.create(33, "0x3"))"#).is_err());
+        assert_eq!(shared.borrow().hidden_icons["rp"], [2, gun]);
+        a.load("back", "map.hide_icons(nil)").unwrap();
+        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons), [1, 2]);
+        shared.borrow_mut().release_failed_start("shops");
+        assert!(shared.borrow().hidden_icons.is_empty());
+    }
+
+    #[test]
+    fn hidden_icons_on_another_build_keep_nothing() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = Vm::new("rp", Limits::CLIENT, |_| {}).unwrap();
+        hide_icons(&vm, &shared, false).unwrap();
+        vm.load("a", r#"assert(map.hide_icons({"0x2"}) == false)"#).unwrap();
+        assert!(shared.borrow().hidden_icons.is_empty());
     }
 
     #[test]

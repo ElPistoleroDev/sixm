@@ -114,6 +114,7 @@ impl Backend for Native<'_> {
         if h == 0 || !self.exists(h) {
             return None;
         }
+        crate::map_icons::made(h);
         let _ = self.0.call(n::BLIP_ADD_MODIFIER, &Args::new().int(h).int(LOOK as i32));
         Some(h)
     }

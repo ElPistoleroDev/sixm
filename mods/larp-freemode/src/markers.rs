@@ -26,22 +26,22 @@ const IMAGE_SIZE: u32 = 0x0B06_D000;
 const TIME_STAMP: u32 = 0x6AF7_83D4;
 
 /// `lock(&native_lock)`, `unlock(&native_lock)` and the lock.
-const LOCK: usize = 0x4B40;
-const UNLOCK: usize = 0x4D9_DAB0;
-const NATIVE_LOCK: usize = 0xAAD_44E0;
+pub const LOCK: usize = 0x4B40;
+pub const UNLOCK: usize = 0x4D9_DAB0;
+pub const NATIVE_LOCK: usize = 0xAAD_44E0;
 
 /// The map-icon lists: (head, next link in a record). The title moves
 /// records between the two as it updates them.
-const ICON_LISTS: [(usize, usize); 2] = [(0x9E2_50F0, 0x58), (0x9E2_5108, 0x68)];
+pub const ICON_LISTS: [(usize, usize); 2] = [(0x9E2_50F0, 0x58), (0x9E2_5108, 0x68)];
 /// The record's two "drawn" bytes (+10h the blip, +11h the minimap marker).
-const ICON_SHOWN_AT: usize = 0x10;
+pub const ICON_SHOWN_AT: usize = 0x10;
 
 /// The blip store: +0 items, +8 item size, +0Ch slots, +28h per-slot
 /// flags, +30h in-use mask. A blip's +C8h is its marker id, +14Ah its
 /// "remove" byte.
-const BLIP_POOL: usize = 0x7BC_6828;
-const BLIP_MARKER_AT: usize = 0xC8;
-const BLIP_REMOVE_AT: usize = 0x14A;
+pub const BLIP_POOL: usize = 0x7BC_6828;
+pub const BLIP_MARKER_AT: usize = 0xC8;
+pub const BLIP_REMOVE_AT: usize = 0x14A;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
@@ -108,8 +108,8 @@ fn find_title() -> usize {
     0
 }
 
-/// The title's base, found once.
-fn base() -> usize {
+/// The title's base, found once; 0 or 1 if it is not this build.
+pub fn base() -> usize {
     let b = BASE.load(Ordering::Relaxed);
     if b != 0 {
         return b;

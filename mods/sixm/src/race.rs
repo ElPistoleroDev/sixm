@@ -244,6 +244,7 @@ pub(crate) fn style_command<'a>(m: &Mod, w: impl Iterator<Item = &'a str>) -> Re
                 let _ = m.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
             }
             crate::playerblips::label(m, h, name);
+            crate::map_icons::made(h);
             TRIED.lock().unwrap_or_else(|e| e.into_inner()).push(h);
             made.push(format!("{name}={style:08X}@{h:#x}"));
         } else {
@@ -275,7 +276,7 @@ impl Mark {
 /// `0x` and 1 to 8 hex digits (a script has no other way to say one whose
 /// name isn't known). The game makes a blip for any hash, without a picture
 /// when it has none: not an error here.
-fn icon(s: &str) -> Result<u32, String> {
+pub(crate) fn icon(s: &str) -> Result<u32, String> {
     let hash = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(hex) if (1..=8).contains(&hex.len()) => u32::from_str_radix(hex, 16).ok(),
         Some(_) => None,
@@ -477,6 +478,7 @@ impl Backend for Native<'_> {
         if h == 0 || !self.exists(h, kind) {
             return None;
         }
+        crate::map_icons::made(h);
         if let Some(sprite) = mark.sprite() {
             let _ = self.m.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
         }
