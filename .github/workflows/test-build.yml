@@ -1,0 +1,71 @@
+# Builds the two client DLLs of a test-build/** branch for in-game testing, as
+# docs/dev/building.md says, and publishes them as a pre-release with the notes in
+# .github/test-build-notes.md. Nothing is signed, and it is never the latest release.
+name: test build
+
+on:
+  push:
+    branches: ['test-build/**']
+
+permissions:
+  contents: read
+
+jobs:
+  dlls:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      # tools/build_nui.ps1 without its release feature: that one needs a published host newer than
+      # p11.197, and this branch builds its own. The pages and free roam are embedded all the same,
+      # and SixM's self-update is off in such a build.
+      - name: Build sixm.dll (with pages) and sixm_host.dll
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+          cargo build --release --locked -p sixm-nui-host; if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked -p larp-freemode; if ($LASTEXITCODE) { exit 1 }
+          $env:SIXM_NUI_HOST_EXE = "$PWD\target\release\sixm-nui-host.exe"
+          $env:SIXM_FREEMODE_DLL = "$PWD\target\release\larp_freemode.dll"
+          cargo build --release --locked -p sixm; if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked -p sixm-host; if ($LASTEXITCODE) { exit 1 }
+          if ((Get-Item target/release/sixm.dll).Length -le (Get-Item $env:SIXM_NUI_HOST_EXE).Length) { throw 'sixm.dll has no pages inside' }
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/sixm.dll, target/release/sixm_host.dll out
+          Get-FileHash out/*.dll | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sixm-test-build
+          path: out
+          retention-days: 14
+          if-no-files-found: error
+
+  # The only job that can write, and it runs none of the code that was built.
+  publish:
+    needs: dlls
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sixm-test-build
+          path: out
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: test-${{ github.run_number }}
+        run: |
+          {
+            cat .github/test-build-notes.md
+            printf '\nBuilt from `%s` (%s).\n\n```\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
+            tr -d '\r' < out/SHA256SUMS.txt
+            printf '```\n'
+          } > notes.md
+          gh release create "$TAG" out/sixm.dll out/sixm_host.dll out/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "SixM test build ${{ github.run_number }}" --notes-file notes.md
