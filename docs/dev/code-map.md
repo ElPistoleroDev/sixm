@@ -133,6 +133,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `native_guards.rs`: Build-specific native guards.
 - `aim.rs`: What is in the middle of the screen for scripts (`world.aim`), and F9's `rayprobe` of the game's own ray test.
 - `car_enter.rs`: Our player put straight into a seat of a shared car for scripts (`car.enter`).
+- `car_paint.rs`: Catalog paint items fitted to a stopped, empty car our game holds, for scripts (`car.paint`), and the F9 `paintitems` list.
 - `map_blips.rs`: Static map blips for scripts (`map.blips`), up to 1024 for all resources, made a few a frame.
 - `map_icons.rs`: Kinds of the game's own map icons, or all of them, kept off the map for `map.hide_icons`.
 - `net.rs`: Network tick, joining and local state sampling.

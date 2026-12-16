@@ -140,6 +140,7 @@ commands you don't understand.
 | `vehicles` | none | Inspect parked vehicle handling. |
 | `sweep` | `[radius]` | With `ambient = false`, or in a race without traffic: how many of the game's own vehicles came within 300 m in the last minute, and, after `clearing on`, what the last look took and why the others stayed. With a radius in metres, each vehicle within it, nearest first (up to 20): model, distance, speed, population type and what the sweep makes of it. |
 | `paint` | `[#player]` or `@object` | Read vehicle paint slots if supported. Defaults to your current vehicle. |
+| `paintitems` | none | For testing: writes every paint item in this game's catalog, with its slot (primary, secondary, tertiary, trim) and the catalog's colour, to `paint-items.tsv` in SixM's data folder, and says how many each slot has. Reads only; nothing is painted. |
 | `npcs` | none | Report shared population state. |
 | `peds` | none | Inspect pedestrian handling. |
 | `riders` | none | Inspect NPC riders. |

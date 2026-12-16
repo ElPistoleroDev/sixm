@@ -46,6 +46,7 @@ mod native_task_order;
 mod aim;
 mod car_doors;
 mod car_enter;
+mod car_paint;
 mod damage;
 mod discord;
 mod paint_factory;
@@ -862,6 +863,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Ok(resources::sweep_report(m, radius))
         }
         "paint" => vehicle_paint::report(m, w.next()),
+        "paintitems" => car_paint::probe(m),
         "drop" => {
             let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;
             net::with_client(|c| c.remove_object(id)).ok_or("not connected")?;

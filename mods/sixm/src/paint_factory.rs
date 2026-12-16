@@ -176,6 +176,52 @@ pub(super) fn catalog_slot(item: u32) -> Option<u32> {
     }
 }
 
+/// Every item in the receiver's own catalog that `catalog_slot` would resolve
+/// to one of `slots`, as `(item, slot)`, in catalog order. The same reads as
+/// `catalog_slot` (same signature check, list, entry key, active byte and
+/// metadata slot), walked in order instead of searched; read-only, under the
+/// native lock, nothing called. At most `limit` items; None when unsupported.
+/// For the F9 `paintitems` probe only.
+pub(super) fn catalog_items(slots: &[u32], limit: usize) -> Option<Vec<(u32, u32)>> {
+    let base = crate::pool::title()?;
+    if !catalog_supported()
+        || base.checked_add(0x0124_4e09).and_then(bytes::<8>)
+            != Some([0x49, 0x8b, 0x45, 0x10, 0x8b, 0x48, 0x0c, 0xe8])
+    { return None; }
+    unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
+        let token = base.checked_add(NATIVE_LOCK)?;
+        lock(token);
+        let result = (|| {
+            let cat = ptr(base.checked_add(0x0ab8_3eb8)?)?;
+            if bytes::<2>(cat.checked_add(0x20)?)? != [1, 0] { return None; }
+            let list = ptr(cat.checked_add(0x18)?)?;
+            let db = ptr(base.checked_add(0x0ab8_3ec0)?)?;
+            let count = u32::from_le_bytes(bytes(cat.checked_add(0x14)?)?) as usize;
+            if count == 0 || count > 1_000_000 { return None; }
+            let mut out = Vec::new();
+            for i in 0..count {
+                if out.len() >= limit { break; }
+                let Some(offset) = list.checked_add(i.checked_mul(4)?).and_then(bytes::<4>)
+                    .map(u32::from_le_bytes).filter(|o| *o != 0) else { continue };
+                let entry = db.checked_add(offset as usize)?;
+                if entry.checked_add(0x19).and_then(bytes::<1>) != Some([1]) { continue; }
+                let Some(key) = entry.checked_add(0x20).and_then(bytes::<4>).map(u32::from_le_bytes) else { continue };
+                let Some(slot) = entry.checked_add(0x10).and_then(ptr)
+                    .and_then(|meta| meta.checked_add(0x0c)).and_then(bytes::<4>).map(u32::from_le_bytes)
+                else { continue };
+                if key != 0 && key != u32::MAX && slots.contains(&slot) {
+                    out.push((key, slot));
+                }
+            }
+            Some(out)
+        })();
+        unlock(token);
+        result
+    }
+}
+
 pub(super) fn writer_supported() -> bool {
     let Some(base) = crate::pool::title() else { return false };
     catalog_supported()
