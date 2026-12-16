@@ -128,6 +128,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `location.rs`: Street names for `map.location`.
 - `menu.rs`: Welcome and server browser logic.
 - `model_swap.rs`: Remote character model transitions.
+- `nameplates.rs`: Who gets a name over their head, and a resource's own names (`nameplates.set`); drawn by `ui/plates.rs`.
 - `native_guards.rs`: Build-specific native guards.
 - `map_icons.rs`: Kinds of the game's own map icons kept off the map for `map.hide_icons`.
 - `net.rs`: Network tick, joining and local state sampling.

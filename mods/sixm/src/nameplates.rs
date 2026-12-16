@@ -2,7 +2,7 @@
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -74,6 +74,145 @@ fn tag_of(id: u32, name: &str) -> Option<crate::ui::plates::Tag> {
         .map(|(_, _, t)| t.clone())
 }
 
+/// The name a resource gives a player (`nameplates.set`), drawn plain: the
+/// text in its colour with a dark edge, and nothing else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    text: String,
+    color: [u8; 3],
+    /// Shown up to this far away, in metres.
+    range: f32,
+    through_walls: bool,
+}
+pub type Labels = BTreeMap<u32, Label>;
+
+/// The resource whose names are shown, and its names by player: while there
+/// is one, nobody else gets a plate.
+static LABELS: Mutex<Option<(String, Arc<Labels>)>> = Mutex::new(None);
+/// The most names set at once, and the longest one, in characters.
+const MAX_LABELS: usize = 1024;
+const MAX_LABEL_CHARS: usize = 64;
+
+/// Reads `nameplates.set`'s list: `{{id, text, color = {r, g, b}, range?,
+/// through_walls?}, ...}`. Anything not right in it is an error.
+pub fn parse_labels(list: &mlua::Table) -> mlua::Result<Labels> {
+    let count = list.raw_len();
+    if count > MAX_LABELS {
+        return Err(wrong(&format!("at most {MAX_LABELS} names")));
+    }
+    // One entry given bare, or a gap, must not pass for a shorter list.
+    if list.pairs::<mlua::Value, mlua::Value>().count() != count {
+        return Err(wrong("it takes a list of names, without gaps"));
+    }
+    let mut labels = Labels::new();
+    for i in 1..=count {
+        let entry: mlua::Table = list.raw_get(i)?;
+        let (id, label) = label(&entry)?;
+        if labels.insert(id, label).is_some() {
+            return Err(wrong(&format!("player {id} is in the list twice")));
+        }
+    }
+    Ok(labels)
+}
+
+fn wrong(what: &str) -> mlua::Error {
+    mlua::Error::runtime(format!("nameplates.set: {what}"))
+}
+
+/// One entry of the list: whose name, and the name.
+fn label(entry: &mlua::Table) -> mlua::Result<(u32, Label)> {
+    use mlua::Value;
+    let number = |v: Value| match v {
+        Value::Integer(n) => Some(n as f64),
+        Value::Number(n) if n.is_finite() => Some(n),
+        _ => None,
+    };
+    let id = number(entry.get("id")?)
+        .filter(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(n))
+        .ok_or_else(|| wrong("id is a player's number"))? as u32;
+    let text: String = entry.get("text")?;
+    let text = text.trim();
+    if text.chars().any(unseen) || !(1..=MAX_LABEL_CHARS).contains(&text.chars().count()) {
+        return Err(wrong(&format!(
+            "text is 1 to {MAX_LABEL_CHARS} characters, none of them control characters or hidden marks"
+        )));
+    }
+    let parts: mlua::Table = entry.get("color")?;
+    let part = |i: i64| -> mlua::Result<u8> {
+        number(parts.get(i)?)
+            .filter(|n| (0.0..=255.0).contains(n))
+            .map(|n| n.round() as u8)
+            .ok_or_else(|| wrong("color is {r, g, b}, each from 0 to 255"))
+    };
+    let color = [part(1)?, part(2)?, part(3)?];
+    let range = match entry.get::<Value>("range")? {
+        Value::Nil => DEFAULT_RANGE as f32,
+        v => number(v)
+            .filter(|n| (1.0..=f64::from(*RANGES.end())).contains(n))
+            .ok_or_else(|| wrong(&format!("range is 1 to {} metres", RANGES.end())))?
+            as f32,
+    };
+    let through_walls = match entry.get::<Value>("through_walls")? {
+        Value::Nil => false,
+        Value::Boolean(on) => on,
+        _ => return Err(wrong("through_walls is true or false")),
+    };
+    let label = Label {
+        text: text.to_owned(),
+        color,
+        range,
+        through_walls,
+    };
+    Ok((id, label))
+}
+
+/// Shows `owner`'s names in place of the normal plates, or (`None`) gives the
+/// normal ones back. The first resource to set names has them until it lets
+/// go: false, and nothing changes, for another one's names meanwhile.
+pub fn set_labels(owner: &str, labels: Option<Labels>) -> bool {
+    let mut held = LABELS.lock().unwrap_or_else(|e| e.into_inner());
+    if held.as_ref().is_some_and(|(o, _)| o != owner) {
+        return labels.is_none();
+    }
+    *held = labels.map(|l| (owner.to_owned(), Arc::new(l)));
+    true
+}
+
+/// The connection ended: nobody's names are kept for the next server.
+pub fn clear_labels() {
+    *LABELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The resource whose names are shown, if any.
+pub fn labels_owner() -> Option<String> {
+    let held = LABELS.lock().unwrap_or_else(|e| e.into_inner());
+    held.as_ref().map(|(owner, _)| owner.clone())
+}
+
+fn labels() -> Option<Arc<Labels>> {
+    let held = LABELS.lock().unwrap_or_else(|e| e.into_inner());
+    held.as_ref().map(|(_, labels)| labels.clone())
+}
+
+/// The most players looked after, the most plates, and the most players
+/// looked at a frame: for the normal plates, or a resource's names.
+fn limits(labels: bool) -> (usize, usize, usize) {
+    if labels {
+        (MAX_LABEL_PLATES, MAX_LABEL_PLATES, LABEL_LOOKS)
+    } else {
+        (MAX_CANDIDATES, MAX_TAGS, LOOKS)
+    }
+}
+
+/// How far away player `id` gets a plate: `range`, or while a resource's
+/// names are set, as far as theirs says, and not at all without one.
+fn reach(labels: Option<&Labels>, id: u32, range: f32) -> Option<f32> {
+    match labels {
+        Some(labels) => labels.get(&id).map(|l| l.range),
+        None => Some(range),
+    }
+}
+
 /// Reads whether names are shown, and how far; once, at load.
 pub fn load(m: &Mod) {
     let dir = m.data_dir();
@@ -139,6 +278,9 @@ fn keep(dir: &std::path::Path, on: bool) -> std::io::Result<()> {
 
 const MAX_TAGS: usize = 4;
 const MAX_CANDIDATES: usize = 8;
+/// The same for a resource's names ([`Label`]): everyone in a crowd has one,
+/// and a plain name takes less room than a card.
+const MAX_LABEL_PLATES: usize = 16;
 const MAX_NAME_CHARS: usize = 16;
 /// The game's rectangles a frame, at most: enough for [`MAX_FALLBACK`] plates.
 const MAX_DRAW_RECTS: usize = 160;
@@ -281,13 +423,19 @@ fn plate_tag(text: &str) -> String {
         .collect()
 }
 
+/// A control character, or a mark that turns text around or hides in it.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The name as egui shows it: any letters, no control characters.
 fn shown_name(name: &str) -> String {
     let label: String = name
         .trim()
         .chars()
         // Nor the marks that turn text around or hide in it.
-        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| !unseen(*c))
         .take(MAX_NAME_CHARS)
         .collect();
     match label.trim_end() {
@@ -457,11 +605,11 @@ fn new_frame(drawn: &mut Option<u32>, frame: Option<u32>) -> bool {
     new
 }
 
-fn nearest<T>(rows: &mut Vec<T>, order: impl Fn(&T, &T) -> std::cmp::Ordering) {
+fn nearest<T>(rows: &mut Vec<T>, most: usize, order: impl Fn(&T, &T) -> std::cmp::Ordering) {
     // No two candidates share an id; distance then id is a total order.
-    if rows.len() > MAX_CANDIDATES {
-        rows.select_nth_unstable_by(MAX_CANDIDATES, &order);
-        rows.truncate(MAX_CANDIDATES);
+    if rows.len() > most {
+        rows.select_nth_unstable_by(most, &order);
+        rows.truncate(most);
     }
     rows.sort_unstable_by(order);
 }
@@ -546,6 +694,9 @@ struct Seen {
 /// With [`MAX_CANDIDATES`] players near, each is looked at every fourth frame;
 /// with players coming all the time, still every eighth (see [`due`]).
 const LOOKS: usize = 2;
+/// The same for a resource's names: with [`MAX_LABEL_PLATES`] players near,
+/// each is still looked at every fourth frame.
+const LABEL_LOOKS: usize = 4;
 /// Seen longer ago than this, a player gets no plate until looked at again:
 /// after a pause, or the map, or many players coming at once.
 const STALE: Duration = Duration::from_millis(500);
@@ -622,33 +773,38 @@ pub(crate) fn draw(m: &Mod) {
     let mut calls = 4;
     let now = Instant::now();
     let range = range() as f32;
+    // A resource's names, in place of the normal plates.
+    let labels = labels();
+    let labels = labels.as_deref();
+    let (candidates, most_plates, looks) = limits(labels.is_some());
+    let label = |id: u32| labels.and_then(|l| l.get(&id));
     let mut nearby: Vec<_> = picked
         .0
         .iter()
         .filter_map(|c| {
             let distance = here.distance(c.at);
             (c.guid != me
-                && distance <= range
+                && reach(labels, c.id, range).is_some_and(|r| distance <= r)
                 && now.saturating_duration_since(c.heard) <= Duration::from_secs(2))
             .then_some((distance, c.id, c.guid, c.name.as_str()))
         })
         .collect();
-    nearest(&mut nearby, |a, b| {
+    nearest(&mut nearby, candidates, |a, b| {
         a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
     });
-    nearby.truncate(MAX_CANDIDATES);
     // Looked at a few a frame, in turn: the rest as last seen.
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     seen.retain(|id, _| nearby.iter().any(|n| n.1 == *id));
     let ids: Vec<_> = nearby.iter().map(|n| (n.1, n.2)).collect();
-    for i in due(&ids, &seen, LOOKS, now) {
+    for i in due(&ids, &seen, looks, now) {
         let (id, guid) = ids[i];
         let on = |native| m.call(native, &Args::new().guid(guid)).map(|r| r.bool());
         calls += 1;
         let mut shown = on(n::IS_ENTITY_ON_SCREEN) == Some(true);
         if shown {
             calls += 2;
-            shown = on(n::IS_ENTITY_OCCLUDED) == Some(false)
+            let through_walls = label(id).is_some_and(|l| l.through_walls);
+            shown = (through_walls || on(n::IS_ENTITY_OCCLUDED) == Some(false))
                 && script::entity::is_entity_visible(m, guid) != Some(false);
         }
         seen.insert(
@@ -660,13 +816,14 @@ pub(crate) fn draw(m: &Mod) {
             },
         );
     }
-    let mut tags = Vec::with_capacity(MAX_TAGS);
+    let mut tags = Vec::with_capacity(most_plates);
     for &(distance, id, guid, name) in &nearby {
-        if tags.len() == MAX_TAGS {
+        if tags.len() == most_plates {
             break;
         }
-        let (_, opacity) = style(distance, range);
-        if opacity <= 0.03 || !still_shown(seen.get(&id), guid, now) {
+        // A resource's name does not fade: it was picked within its range.
+        let faded = labels.is_none() && style(distance, range).1 <= 0.03;
+        if faded || !still_shown(seen.get(&id), guid, now) {
             continue;
         }
         calls += 1;
@@ -702,6 +859,21 @@ pub(crate) fn draw(m: &Mod) {
     let plates = tags
         .iter()
         .map(|&(distance, id, x, y, name)| {
+            if let Some(l) = label(id) {
+                return crate::ui::plates::Plate {
+                    x,
+                    y,
+                    name: l.text.clone(),
+                    id,
+                    scale: 1.0,
+                    opacity: 1.0,
+                    health: None,
+                    armour: None,
+                    voice: crate::ui::plates::Voice::Quiet,
+                    tag: None,
+                    plain: Some(l.color),
+                };
+            }
             let (scale, opacity) = style(distance, range);
             let them = picked.0.iter().find(|c| c.id == id);
             let health = them.map(|c| health_share(c.health, most));
@@ -716,10 +888,13 @@ pub(crate) fn draw(m: &Mod) {
                 armour: them.and_then(|c| c.armour).map(armour_share),
                 voice: voice_of(id),
                 tag: tag_of(id, name),
+                plain: None,
             }
         })
         .collect();
-    if crate::ui::show_plates(m, plates) || tags.is_empty() {
+    // The game's rectangles only draw the normal plates: where egui stopped
+    // drawing, a resource's names are gone, not replaced by those they hide.
+    if crate::ui::show_plates(m, plates) || tags.is_empty() || labels.is_some() {
         return;
     }
     let began = Instant::now();
@@ -825,9 +1000,13 @@ pub(crate) fn command(arg: Option<&str>) -> String {
     match arg {
         Some("perf") => perf::report(shown(), range()),
         _ => format!(
-            "names are {}, within {} m (Settings > General > Interface): `nameplates perf` says what they cost",
+            "names are {}, within {} m (Settings > General > Interface){}: `nameplates perf` says what they cost",
             if shown() { "shown" } else { "hidden" },
-            range()
+            range(),
+            match labels_owner() {
+                Some(owner) => format!("; the server's resource {owner} sets its own"),
+                None => String::new(),
+            }
         ),
     }
 }
@@ -1120,6 +1299,121 @@ mod tests {
         assert_eq!(tag_of(5, "Ann"), None, "cleared off a server, hidden");
     }
 
+    fn read(code: &str) -> mlua::Result<Labels> {
+        let lua = mlua::Lua::new();
+        let list: mlua::Table = lua.load(format!("return {code}")).eval().unwrap();
+        parse_labels(&list)
+    }
+
+    #[test]
+    fn a_resources_names_are_read() {
+        let labels = read(
+            r#"{
+                {id = 5, text = " Zoë Doe (M) ", color = {255, 150, 0.4}, range = 10, through_walls = true},
+                {id = 4294967295, text = "Bo", color = {1, 2, 3}},
+            }"#,
+        )
+        .unwrap();
+        let zoe = Label {
+            text: "Zoë Doe (M)".into(),
+            color: [255, 150, 0],
+            range: 10.0,
+            through_walls: true,
+        };
+        assert_eq!(labels[&5], zoe);
+        let bo = &labels[&u32::MAX];
+        assert_eq!(bo.range, DEFAULT_RANGE as f32);
+        assert!(!bo.through_walls);
+        assert!(read("{}").unwrap().is_empty(), "nobody gets a plate");
+    }
+
+    #[test]
+    fn a_name_that_is_not_right_raises() {
+        let entry = |fields: &str| {
+            // A good one, with one thing made wrong.
+            read(&format!(
+                r#"(function()
+                    local e = {{id = 5, text = "Ann", color = {{1, 2, 3}}, range = 25}}
+                    {fields}
+                    return {{e}}
+                end)()"#
+            ))
+        };
+        assert!(entry("").is_ok());
+        for bad in [
+            "e.id = nil",
+            "e.id = 0",
+            "e.id = 1.5",
+            "e.id = -1",
+            "e.id = 4294967296",
+            "e.id = 0/0",
+            "e.text = nil",
+            "e.text = '  '",
+            "e.text = 'a\\nb'",
+            "e.text = 'a\\0b'",
+            "e.text = 'a\\u{202E}b'",
+            "e.text = '\\xff\\xfe'",
+            "e.text = {}",
+            "e.color = nil",
+            "e.color = 'red'",
+            "e.color = {1, 2}",
+            "e.color = {1, 2, 256}",
+            "e.color = {1, 2, -1}",
+            "e.color = {1, 2, 0/0}",
+            "e.range = 0",
+            "e.range = 501",
+            "e.range = 1/0",
+            "e.range = 'far'",
+            "e.through_walls = 1",
+        ] {
+            assert!(entry(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            r#"{id = 5, text = "Ann", color = {1, 2, 3}}"#,
+            r#"{"Ann"}"#,
+            r#"{{id = 5, text = "Ann", color = {1, 2, 3}}, {id = 5, text = "Bo", color = {1, 2, 3}}}"#,
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_are_limited_in_characters_and_number() {
+        let text = |letters: usize| {
+            let name = "ë".repeat(letters);
+            read(&format!("{{{{id = 1, text = '{name}', color = {{1, 2, 3}}}}}}"))
+        };
+        // Characters, not bytes, and never cut.
+        assert_eq!(text(64).unwrap()[&1].text, "ë".repeat(64));
+        assert!(text(65).is_err());
+        let many = |n: usize| {
+            read(&format!(
+                "(function() local l = {{}} for i = 1, {n} do l[i] = {{id = i, text = 'x', color = {{1, 2, 3}}}} end return l end)()"
+            ))
+        };
+        assert_eq!(many(MAX_LABELS).unwrap().len(), MAX_LABELS);
+        assert!(many(MAX_LABELS + 1).is_err());
+    }
+
+    #[test]
+    fn while_names_are_set_only_those_players_get_a_plate() {
+        // Nothing set: everyone, to the player's own range.
+        assert_eq!(reach(None, 5, 120.0), Some(120.0));
+        let labels = read("{{id = 5, text = 'Ann', color = {1, 2, 3}, range = 25}}").unwrap();
+        assert_eq!(reach(Some(&labels), 5, 120.0), Some(25.0));
+        assert_eq!(reach(Some(&labels), 6, 120.0), None);
+        assert_eq!(reach(Some(&Labels::new()), 5, 120.0), None);
+    }
+
+    #[test]
+    fn only_set_names_raise_the_limits() {
+        assert_eq!(limits(false), (8, 4, 2), "the normal plates'");
+        let (near, plates, looks) = limits(true);
+        assert_eq!((near, plates), (16, 16));
+        // Every 4th frame each, as the normal plates' 8 and 2 are.
+        assert_eq!(near.div_ceil(looks), 4);
+    }
+
     #[test]
     fn the_fallback_plate_draws_the_tag_in_its_colour() {
         assert_eq!(plate_tag(" [Admin] "), "[Admin]");
@@ -1192,7 +1486,7 @@ mod tests {
             let mut expected = rows.clone();
             expected.sort_unstable();
             expected.truncate(MAX_CANDIDATES);
-            nearest(&mut rows, Ord::cmp);
+            nearest(&mut rows, MAX_CANDIDATES, Ord::cmp);
             assert_eq!(rows, expected);
         }
     }
