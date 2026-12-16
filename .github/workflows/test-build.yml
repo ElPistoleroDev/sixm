@@ -1,5 +1,6 @@
-# Not for merging. Builds the two client DLLs of this branch for in-game testing, as
-# docs/dev/building.md says, and keeps them with the run. Nothing is signed or released.
+# Builds the two client DLLs of a test-build/** branch for in-game testing, as
+# docs/dev/building.md says, and publishes them as a pre-release with the notes in
+# .github/test-build-notes.md. Nothing is signed, and it is never the latest release.
 name: test build
 
 on:
@@ -37,7 +38,34 @@ jobs:
           Get-FileHash out/*.dll | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: sixm-gtalife-all-test
+          name: sixm-test-build
           path: out
           retention-days: 14
           if-no-files-found: error
+
+  # The only job that can write, and it runs none of the code that was built.
+  publish:
+    needs: dlls
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sixm-test-build
+          path: out
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: test-${{ github.run_number }}
+        run: |
+          {
+            cat .github/test-build-notes.md
+            printf '\nBuilt from `%s` (%s).\n\n```\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
+            tr -d '\r' < out/SHA256SUMS.txt
+            printf '```\n'
+          } > notes.md
+          gh release create "$TAG" out/sixm.dll out/sixm_host.dll out/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "SixM test build ${{ github.run_number }}" --notes-file notes.md
