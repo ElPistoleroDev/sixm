@@ -54,6 +54,9 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
   - at most 8 talkers per listener (the nearest), to bound bandwidth;
   - built: `voice.join` / `voice.leave` channels (a member hears the others in
     their zone at any distance; the nearest-8 limit still applies);
+  - built: `voice.listen` (on a channel to hear it only) and `voice.radio`
+    (the channel a player's own radio key talks on while held, a push-to-talk
+    beside the normal talk key; the client says when it holds that key);
   - a resource can override it, like FiveM's voice resources:
     - `voice.set_range(id, metres)` (whisper, normal, shout);
     - `voice.set_targets(id, {ids...} | nil)` for radios and calls: those

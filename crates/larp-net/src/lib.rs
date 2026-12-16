@@ -770,6 +770,82 @@ mod tests {
         drop((mute, stranger, s));
     }
 
+    /// A player on a channel only to listen hears it, but is heard on it only
+    /// while they hold the radio key for it; the radio key talks on its own
+    /// channel only, and to those in range as ever.
+    #[test]
+    fn listeners_talk_on_a_channel_only_with_the_radio_key() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let join = |name: &str, x: f32| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            let id = id_of(&c);
+            c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+            until(|| handle.player(id).is_some_and(|p| p.1.is_some()));
+            (c, id)
+        };
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        let ((talker, a), (member, b), (near, _)) = (join("a", 0.0), join("member", 200.0), join("near", 10.0));
+        let mut seq = 0;
+        // The talker says something until `near`, always in range, hears it.
+        // Whether `member`, far off, heard it too. Slow enough for the rate limit.
+        let mut say = || {
+            member.take_voice();
+            seq += 1;
+            talker.send_voice(seq, vec![1]);
+            until(|| near.take_voice().iter().any(|v| v.0 == a && v.1 == seq));
+            std::thread::sleep(Duration::from_millis(50));
+            member.take_voice().iter().any(|v| v.0 == a)
+        };
+        assert!(handle.listen_voice_channel(a, 1) && handle.join_voice_channel(b, 1));
+        assert!(!handle.listen_voice_channel(404, 1), "a player who is not here cannot listen");
+
+        // The listener hears the member, however far.
+        member.send_voice(1, vec![1]);
+        until(|| talker.take_voice().iter().any(|v| v.0 == b));
+        // But is not heard on the channel by talking.
+        assert!(!say());
+
+        // A radio key is for a channel they are on.
+        assert!(!handle.set_voice_radio(a, Some(2)) && !handle.set_voice_radio(404, None));
+        assert!(handle.set_voice_radio(a, Some(1)));
+        // Held, it carries them on the channel; let go, no more.
+        talker.emit("sixm:voice:radio", vec![serde_json::json!(true)]);
+        until(&mut say);
+        talker.emit("sixm:voice:radio", vec![serde_json::json!(false)]);
+        until(|| !say());
+        // Something else than a boolean changes nothing.
+        talker.emit("sixm:voice:radio", vec![serde_json::json!(1)]);
+        assert!(!say() && !say());
+
+        // Without a channel for it, the key talks only to those in range.
+        talker.emit("sixm:voice:radio", vec![serde_json::json!(true)]);
+        until(&mut say);
+        assert!(handle.set_voice_radio(a, None));
+        assert!(!say());
+        // Leaving the channel takes the key off it: back on, they listen only.
+        assert!(handle.set_voice_radio(a, Some(1)));
+        until(&mut say);
+        assert!(handle.leave_voice_channel(a, 1) && handle.listen_voice_channel(a, 1));
+        assert!(!say(), "the radio key lost its channel with the leave");
+
+        // Joining to talk makes it open talk again, without the key.
+        talker.emit("sixm:voice:radio", vec![serde_json::json!(false)]);
+        assert!(handle.join_voice_channel(a, 1));
+        until(&mut say);
+        // And listening makes it listening again.
+        assert!(handle.listen_voice_channel(a, 1));
+        until(|| !say());
+
+        // Stopping or restarting voice clears the radio key with the channels.
+        assert!(handle.set_voice_radio(a, Some(1)));
+        talker.emit("sixm:voice:radio", vec![serde_json::json!(true)]);
+        until(&mut say);
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        assert!(handle.join_voice_channel(b, 1) && handle.listen_voice_channel(a, 1));
+        assert!(!say(), "the radio key was cleared");
+    }
+
     /// Reliable messages stay whole while datagrams pour in both ways: the
     /// streams' readers must not be dropped mid-message by `select!` (once
     /// they were, and a body was read as a length: "a message of 578036347
