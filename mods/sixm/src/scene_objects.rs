@@ -49,7 +49,7 @@ pub const REACH_MAX: f32 = 150.0;
 pub const WIDTH: f32 = 1.0;
 pub const WIDTH_MAX: f32 = 5.0;
 /// Candidates nearest along the line checked for sight, at most.
-const LOOKS: usize = 8;
+const PICK_CHECKS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Want {
@@ -458,7 +458,7 @@ pub fn object_at(m: &Mod, owner: &str, reach: f32, width: f32) -> Option<Found> 
             .collect()
     };
     let places: Vec<Vector3> = made.iter().map(|(_, _, w)| spot(w)).collect();
-    on_line(from, to, width, &places).into_iter().take(LOOKS).map(|i| made[i]).find_map(|(index, g, want)| {
+    on_line(from, to, width, &places).into_iter().take(PICK_CHECKS).map(|i| made[i]).find_map(|(index, g, want)| {
         let sees = m.call(n::HAS_ENTITY_CLEAR_LOS_TO_ENTITY, &Args::new().guid(me).guid(g).int(17).int(0))?.bool();
         sees.then_some(Found { index, want })
     })
