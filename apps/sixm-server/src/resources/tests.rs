@@ -240,6 +240,74 @@ fn another_resource_joins_players_to_voice_channels() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Another resource puts a player on a channel to listen only and gives
+/// their radio key that channel; voice says it can, when asked.
+#[test]
+fn another_resource_gives_players_a_radio_key() {
+    let root = std::env::temp_dir().join(format!("sixm-voice-radio-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("voice/ui")).unwrap();
+    std::fs::create_dir_all(root.join("radio")).unwrap();
+    for file in ["resource.toml", "server.luau", "client.luau", "ui/index.html", "ui/voicemap.css", "ui/voicemap.js", "ui/voicelist.css", "ui/voicelist.js"] {
+        std::fs::copy(shipped().join("voice").join(file), root.join("voice").join(file)).unwrap();
+    }
+    std::fs::write(root.join("radio/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = "on(\"voice:features\", function(...) print(\"features: \" .. table.concat({...}, \" \")) end)\n\
+        emit(\"voice:ask_features\")\n\
+        register_command(\"tune\", function(src, args) emit(\"voice:join\", src, tonumber(args[1])) end)\n\
+        register_command(\"hear\", function(src, args) emit(\"voice:listen\", src, tonumber(args[1])) end)\n\
+        register_command(\"key\", function(src, args) emit(\"voice:radio\", src, tonumber(args[1])) end)\n";
+    std::fs::write(root.join("radio/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = log.clone();
+    let host = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    assert!(host.console("resources").contains("radio") && host.console("resources").contains("voice"));
+    until("voice says what it can", || log.lock().unwrap().iter().any(|l| l.contains("features: channels listen radio")));
+    let join = |name: &str, x: f32| {
+        let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+        c
+    };
+    let (talker, far, near) = (join("talker", 0.0), join("far", 100.0), join("near", 5.0));
+    let handle = server.handle();
+    let id = |c: &Client| c.view().id.unwrap();
+    until("positions", || [&talker, &far, &near].iter().all(|c| handle.player(id(c)).is_some_and(|p| p.1.is_some())));
+    let mut seq = 0;
+    // The talker says something until `near`, always in range, hears it.
+    // Whether `far`, on the channel, heard it too.
+    let mut say = || {
+        far.take_voice();
+        seq += 1;
+        talker.send_voice(seq, vec![0x61, 128]);
+        until("near hears", || near.take_voice().iter().any(|v| v.1 == seq));
+        std::thread::sleep(Duration::from_millis(50));
+        !far.take_voice().is_empty()
+    };
+
+    far.command("tune 1");
+    talker.command("hear 1");
+    until("the listener hears the channel", || {
+        far.send_voice(1, vec![0x61, 128]);
+        std::thread::sleep(Duration::from_millis(50));
+        !talker.take_voice().is_empty()
+    });
+    assert!(!say(), "a listener is not heard on the channel");
+    talker.command("key 1");
+    talker.emit("sixm:voice:radio", vec![json!(true)]);
+    until("heard with the radio key", &mut say);
+    // No channel for the key: only those in range.
+    talker.command("key");
+    until("the key has no channel", || !say());
+    // The client's key is the network server's, not the scripts'.
+    assert!(!log.lock().unwrap().iter().any(|l| l.contains("sixm:voice:radio")));
+    drop((talker, far, near));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// A script reads the weapon a player holds from `player(id).weapon` and
 /// `players()`: hex, as their last state said it, absent when none is known.
 #[test]

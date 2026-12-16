@@ -104,7 +104,9 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
 | `voice.join` | `id, channel` | Only `voice`. Puts the player on voice channel `channel`, a whole number from 0. Returns true, also if they already were on it; false for a missing player, no voice policy, or 8 channels already. Players on a channel hear one another's talking in the same zone however far apart, within the usual limit of 8 talkers heard at once. See the [voice resource](../../apps/sixm-server/resources/voice/README.md). | `voice.join(id, 3)` |
-| `voice.leave` | `id, channel` | Only `voice`. Takes the player off the channel. Returns true if they were on it. Stopping or restarting `voice` and a player leaving do this for you. | `voice.leave(id, 3)` |
+| `voice.leave` | `id, channel` | Only `voice`. Takes the player off the channel, and their radio key off it. Returns true if they were on it. Stopping or restarting `voice` and a player leaving do this for you. | `voice.leave(id, 3)` |
+| `voice.listen` | `id, channel` | Only `voice`. Puts the player on the channel to hear it only: they hear its members as `voice.join` does, but their own talking goes out on it only while they hold the radio key for it (`voice.radio`). Also turns a `voice.join` membership into this one; `voice.join` turns it back. Returns as `voice.join`. | `voice.listen(id, 3)` |
+| `voice.radio` | `id, channel/nil` | Only `voice`. The channel the player's radio key talks on, one they are on; nil for none. While they hold the key their talking goes out on it, and to those in range as usual. The key is the player's own (`radio` in their bindings, unbound at first). Returns true, or false for a missing player or a channel they are not on. Leaving that channel clears it. | `voice.radio(id, 3)` |
 
 ## Client
 
@@ -264,7 +266,7 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.overlay_busy` | none | Boolean: input held, console/menu open or browser capturing. | `input.overlay_busy()` |
 | `input.hide_pad` | `name, on` | Void. Keeps a gamepad button from the game (true) or gives it back (false), from every pad and the runner's keyboard stand-in alike; sixm's own reads still see it. `a`, `b`, `x`, `y`, `up`, `down`, `left`, `right`, `lb`, `rb`, `ls`, `rs`; unknown raises. Given back when the resource stops. D-pad up is the game's phone. | `input.hide_pad("up", true)` |
 
-Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down, hotmic, voicemap.
+Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down, hotmic, voicemap, radio.
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
 Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide; mouseleft, mouseright and mousemiddle (a press is counted from one call of `input.pressed` to the next, so ask every frame while you wait for one).
 
@@ -351,6 +353,10 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut. Ignore late or duplicate replies. Never use this as shared authority. |
 | `voice:join` | `id, channel` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3)` |
 | `voice:leave` | `id, channel` | Server, as above. Same as `voice.leave`. | `emit("voice:leave", id, 3)` |
+| `voice:listen` | `id, channel` | Server, as above. Same as `voice.listen`. | `emit("voice:listen", id, 3)` |
+| `voice:radio` | `id, channel/nil` | Server, as above. Same as `voice.radio`. | `emit("voice:radio", id, 3)` |
+| `voice:ask_features` | none | Server, from another server script's `emit` (handled by `voice`). `voice` answers with `voice:features`. | `emit("voice:ask_features")` |
+| `voice:features` | `...` | Server, from `voice` when it starts and when asked: what it can do, as names: `channels`, `listen`, `radio`. A `voice` from before these never sends it, so a resource that hears no `radio` treats a channel as open talk. | `on("voice:features", fn)` |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |
 | `save:ped` | `src, ped` | Server. Marks ready; up to 16 hex digits or clears saved model. | `net.on("save:ped", fn)` |
@@ -383,7 +389,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:finish` | `serial, id, name, place, ms` | Client, to every racer. | `net.on("race:finish", fn)` |
 | `race:end` | `serial, reason` | Client. The race is over or you are out of it. | `net.on("race:end", fn)` |
 
-`sixm:voice:wideband` with no arguments is handled by the network server directly, not a script event. See `voice.wideband()`.
+`sixm:voice:wideband` with no arguments is handled by the network server directly, not a script event. See `voice.wideband()`. So is `sixm:voice:radio` with one boolean: the client says it holds or let go of its radio key (see `voice.radio`).
 
 ## Compatibility manifest
 

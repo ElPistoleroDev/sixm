@@ -46,9 +46,8 @@ microphone. Nothing records audio. Clients older than 129 that already
 support SixM voice keep normal push-to-talk on upgraded servers. Build 129+
 does not open audio on a server that does not advertise this resource.
 
-This first port implements proximity modes and voice channels; it does not
-yet implement pma-voice's calls, a radio key of its own, or its FiveM
-scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
+This first port implements proximity modes, voice channels and a radio key;
+it does not yet implement pma-voice's calls or its FiveM scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
 fallback. Only clients that advertise the decoder receive the enhancement;
 older players can still use the previous 8 kHz audio.
 
@@ -73,9 +72,36 @@ Within the voice resource they are `voice.join` and `voice.leave`.
 - A channel does not cross zones, and a player is on at most 8 channels.
 - Anyone whose position the server does not know yet neither reaches nor
   hears anyone, channel or not.
-- There is no radio key: being on a channel means the others hear your normal
-  talk key. Your resource decides who may join.
+- Being on a channel with `voice:join` means the others hear your normal talk
+  key. Your resource decides who may join.
 - Channels end when the voice resource stops or restarts, and when the player leaves.
   A resource that stops does not take its players off their channels.
+
+### Listening and the radio key
+
+A radio that should not carry everything a player says nearby puts them on its
+channel to listen with `emit("voice:listen", id, channel)` and gives their
+radio key that channel with `emit("voice:radio", id, channel)`
+(`voice.listen` and `voice.radio` within this resource).
+
+- A listener hears the channel as a member does; their own talking goes out on
+  it only while they hold their radio key. `voice:join` on the same channel
+  makes it open talk again, `voice:listen` makes it listening again.
+- The radio key is the player's own, `radio` in Settings, under Controls. It
+  is unbound at first; like the talk key it can be a mouse button or Caps Lock,
+  Alt, Ctrl or Shift. Holding it talks like the talk key, to those in range as
+  usual and on the radio's channel too.
+- One channel per player at a time: `emit("voice:radio", id, nil)` takes it
+  away, and so does leaving that channel. A player with no radio channel who
+  holds the radio key is heard only in range.
+- The client tells the server when the key goes down and up, beside the voice
+  frames, so the first or last moment of a sentence may go out without the
+  channel.
+- Which features this voice has: `emit("voice:ask_features")`, answered with
+  `voice:features` and the names `channels`, `listen` and `radio` (also sent
+  when voice starts). A voice from before listening and the radio key never
+  answers, so a resource can keep its channels off there.
+- An older client has no radio key, so on a channel its player only listens
+  to, they are never heard.
 
 Reference: https://github.com/AvarianKnight/pma-voice
