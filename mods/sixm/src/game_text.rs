@@ -98,24 +98,36 @@ fn base(s: &mut State) -> Result<usize, String> {
         .clone()
 }
 
+/// The entry the title has under `label`, of any kind; with the lock held.
+///
+/// # Safety
+/// The text lock is held; `base` is the checked title.
+unsafe fn any_entry(base: usize, label: u32) -> Option<usize> {
+    let find: extern "system" fn(*mut u64, u32, bool, usize) -> usize = unsafe { std::mem::transmute(base + FIND) };
+    let mut selector = ANY_TABLE;
+    let e = find(&mut selector, label, true, 0);
+    (e != 0 && crate::pool::readable(e, 16)).then_some(e)
+}
+
+/// Whether entry `e` is a plain text of the title's, or one of ours.
+///
+/// # Safety
+/// `e` came from [`any_entry`], with the lock still held.
+unsafe fn plain(base: usize, e: usize) -> bool {
+    let vtable = unsafe { *(e as *const usize) };
+    let ours = VTABLE.load(Ordering::Acquire);
+    vtable != 0
+        && (vtable == ours
+            || crate::pool::readable(vtable + 8, 8) && unsafe { *((vtable + 8) as *const usize) } == base + GET_WORDS)
+}
+
 /// The entry of `label`, if it is a plain text; with the lock held.
 ///
 /// # Safety
 /// The text lock is held; `base` is the checked title.
 unsafe fn entry(base: usize, label: u32) -> Option<usize> {
-    let find: extern "system" fn(*mut u64, u32, bool, usize) -> usize = unsafe { std::mem::transmute(base + FIND) };
-    let mut selector = ANY_TABLE;
-    let e = find(&mut selector, label, true, 0);
-    if e == 0 || !crate::pool::readable(e, 16) {
-        return None;
-    }
-    let vtable = unsafe { *(e as *const usize) };
-    // A plain text of the title's, or one of ours.
-    let ours = VTABLE.load(Ordering::Acquire);
-    (vtable != 0
-        && (vtable == ours
-            || crate::pool::readable(vtable + 8, 8) && unsafe { *((vtable + 8) as *const usize) } == base + GET_WORDS))
-        .then_some(e)
+    let e = unsafe { any_entry(base, label) }?;
+    unsafe { plain(base, e) }.then_some(e)
 }
 
 /// `work` with the title's text lock held.
@@ -281,6 +293,27 @@ pub fn readable() -> bool {
     with(|s| base(s).is_ok())
 }
 
+/// The bytes of the C string at `w`, if every one can be read and it ends
+/// within [`MOST_BYTES`] × 4.
+fn c_string(w: usize) -> Option<Vec<u8>> {
+    if w == 0 || !crate::pool::readable(w, 1) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    for i in 0..=MOST_BYTES * 4 {
+        if !crate::pool::readable(w + i, 1) {
+            return None;
+        }
+        // SAFETY: checked readable.
+        let b = unsafe { *((w + i) as *const u8) };
+        if b == 0 {
+            return Some(bytes);
+        }
+        bytes.push(b);
+    }
+    None
+}
+
 /// The words the game shows for `label` now (ours, if set).
 pub fn get(label: u32) -> Option<String> {
     with(|s| {
@@ -288,23 +321,57 @@ pub fn get(label: u32) -> Option<String> {
         locked(base, || {
             // SAFETY: the lock is held, the title checked.
             let e = unsafe { entry(base, label) }?;
-            let w = words_of(e);
-            if w == 0 || !crate::pool::readable(w, 1) {
-                return None;
+            c_string(words_of(e)).map(|b| String::from_utf8_lossy(&b).into_owned())
+        })
+    })
+}
+
+/// What the title's text tables hold under a label (see [`look_up`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// The tables can't be read in this build.
+    Unreadable,
+    /// No loaded table has the label: it is no text, or its table isn't
+    /// loaded now.
+    Missing,
+    /// A plain text without words.
+    Empty,
+    /// A plain text's words.
+    Words(String),
+    /// An entry of another kind than a plain text. Its vtable, and what the
+    /// vtable's second slot holds (a plain text's words getter), as offsets
+    /// in the title (`None` outside it); and the words its second field
+    /// points at, if they read as text.
+    Other { vtable: Option<usize>, getter: Option<usize>, words: Option<String> },
+}
+
+/// What the title has under `label`, of whatever kind: to find out why a
+/// label gives no words. Read only.
+pub fn look_up(label: u32) -> Found {
+    with(|s| {
+        let Ok(base) = base(s) else { return Found::Unreadable };
+        locked(base, || {
+            // SAFETY: the lock is held, the title checked.
+            let Some(e) = (unsafe { any_entry(base, label) }) else { return Found::Missing };
+            let bytes = c_string(words_of(e));
+            // SAFETY: an entry just found, the lock still held.
+            if unsafe { plain(base, e) } {
+                return match bytes {
+                    Some(b) if !b.is_empty() => Found::Words(String::from_utf8_lossy(&b).into_owned()),
+                    _ => Found::Empty,
+                };
             }
-            let mut bytes = Vec::new();
-            for i in 0..=MOST_BYTES * 4 {
-                if !crate::pool::readable(w + i, 1) {
-                    return None;
-                }
+            // SAFETY: the entry's first 16 bytes were checked readable.
+            let vtable = unsafe { *(e as *const usize) };
+            let getter = (vtable != 0 && crate::pool::readable(vtable + 8, 8))
                 // SAFETY: checked readable.
-                let b = unsafe { *((w + i) as *const u8) };
-                if b == 0 {
-                    return Some(String::from_utf8_lossy(&bytes).into_owned());
-                }
-                bytes.push(b);
+                .then(|| unsafe { *((vtable + 8) as *const usize) });
+            Found::Other {
+                vtable: vtable.checked_sub(base),
+                getter: getter.and_then(|g| g.checked_sub(base)),
+                // Only what reads as words: the field may be something else.
+                words: bytes.and_then(|b| String::from_utf8(b).ok()).filter(|w| fit(w).is_ok()),
             }
-            None
         })
     })
 }
@@ -389,6 +456,16 @@ fn asked(hash: u32) {
             Err(_) => {}
         }
     }
+}
+
+/// Whether the game looked `hash` up since `gametext asked on`, and how many
+/// labels are kept; `None` while that is off.
+pub fn was_asked(hash: u32) -> Option<(bool, usize)> {
+    if !ASK_LOG.load(Ordering::Acquire) {
+        return None;
+    }
+    let kept: Vec<u32> = ASKED.iter().map(|s| s.load(Ordering::Acquire)).filter(|&h| h != 0).collect();
+    Some((kept.contains(&hash), kept.len()))
 }
 
 extern "system" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> usize {
