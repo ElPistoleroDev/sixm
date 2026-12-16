@@ -126,6 +126,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `keys.rs`: Local binding storage and handling.
 - `menu.rs`: Welcome and server browser logic.
 - `model_swap.rs`: Remote character model transitions.
+- `nameplates.rs`: Who gets a name over their head, and a resource's own names (`nameplates.set`); drawn by `ui/plates.rs`.
 - `native_guards.rs`: Build-specific native guards.
 - `net.rs`: Network tick, joining and local state sampling.
 - `npcs.rs`: Shared ambient population.

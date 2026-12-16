@@ -345,11 +345,12 @@ impl Shared {
     }
 
     /// What a resource whose start failed may still hold: a script can ask
-    /// for input, map marks or the respawn hold before a later load fails,
+    /// for input, map marks, names or the respawn hold before a later load fails,
     /// and with no running VM stop() never releases them.
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
         self.map_marks.remove(owner);
+        crate::nameplates::set_labels(owner, None);
         crate::combat::release_hold(owner);
     }
 
@@ -552,6 +553,28 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
             sh.map_marks.insert(owner.clone(), marks);
         }
         Ok(true)
+    })
+}
+
+/// `nameplates.set(list)`: this resource's names for other players, in place
+/// of the normal plates, until nil or the resource stops. True, or false and
+/// why: this build does not draw them, or another resource has its own set.
+fn nameplate_calls(vm: &Vm, supported: impl Fn() -> bool + 'static) -> Result<(), String> {
+    let owner = vm.name().to_owned();
+    vm.function("nameplates", "set", move |_, list: Option<Table>| {
+        let labels = list
+            .as_ref()
+            .map(crate::nameplates::parse_labels)
+            .transpose()?;
+        if labels.is_some() && !supported() {
+            crate::nameplates::set_labels(&owner, None);
+            return Ok((false, Some("not supported")));
+        }
+        Ok(if crate::nameplates::set_labels(&owner, labels) {
+            (true, None)
+        } else {
+            (false, Some("another resource has names set"))
+        })
     })
 }
 
@@ -1559,6 +1582,8 @@ impl Runtime {
         }
         // Its map marks go with it; the next tick takes them off the map.
         s.map_marks.remove(name);
+        // And its names for players: the normal nameplates come back.
+        crate::nameplates::set_labels(name, None);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
         if name == crate::race::RESOURCE {
@@ -2298,6 +2323,7 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        nameplate_calls(vm, || sixm_egui::status().error.is_none())?;
         health_calls(vm, m)?;
 
         // `ui.game_notice(kind, title, line?, seconds?)`: the game's own
@@ -3106,7 +3132,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, map_marks, revive_point, run_started, weapon_hex,
+        health_amount, input_claims, map_marks, nameplate_calls, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3225,6 +3251,63 @@ mod input_tests {
             left.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(),
             ["Stop"]
         );
+    }
+
+    /// One test: who has the names is one thing for the whole client.
+    #[test]
+    fn set_names_are_the_first_resources_until_it_lets_go() {
+        use super::{Running, Runtime};
+        use crate::nameplates::labels_owner;
+        const SET: &str = r#"nameplates.set({{id = 5, text = "Ann", color = {1, 2, 3}}})"#;
+        let vm = |name: &str, supported: bool| {
+            let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+            nameplate_calls(&vm, move || supported).unwrap();
+            vm
+        };
+        // Where egui cannot draw them nothing is kept: the normal plates stay.
+        let old = vm("plates-old", false);
+        old.load("refused", &format!("local ok, why = {SET} assert(ok == false and why == 'not supported')"))
+            .unwrap();
+        old.load("nil", "assert(nameplates.set(nil) == true)").unwrap();
+        assert_eq!(labels_owner(), None);
+
+        let (taxi, bus) = (vm("plates-taxi", true), vm("plates-bus", true));
+        taxi.load("set", &format!("assert({SET} == true)")).unwrap();
+        // Another resource changes nothing, with names or nil.
+        bus.load("refused", &format!("local ok, why = {SET} assert(ok == false and type(why) == 'string')"))
+            .unwrap();
+        bus.load("nil", "assert(nameplates.set(nil) == true)").unwrap();
+        assert_eq!(labels_owner().as_deref(), Some("plates-taxi"));
+        // A bad list raises, and the last good one stays.
+        assert!(taxi.load("bad", "nameplates.set({{id = 5}})").is_err());
+        assert_eq!(labels_owner().as_deref(), Some("plates-taxi"));
+        // An empty list is still a list: nobody gets a plate.
+        taxi.load("empty", "assert(nameplates.set({}) == true)").unwrap();
+        assert_eq!(labels_owner().as_deref(), Some("plates-taxi"));
+        taxi.load("nil", "assert(nameplates.set(nil) == true)").unwrap();
+        assert_eq!(labels_owner(), None);
+
+        // Set, then a later script fails: no running VM is left to stop.
+        bus.load("set", &format!("assert({SET} == true)")).unwrap();
+        assert!(bus.load("second", "error('bad')").is_err());
+        let mut shared = Shared::default();
+        shared.release_failed_start("plates-taxi");
+        assert_eq!(labels_owner().as_deref(), Some("plates-bus"));
+        shared.release_failed_start("plates-bus");
+        assert_eq!(labels_owner(), None);
+
+        // Stopping the resource that has them, and only that one, frees them.
+        let m = larp_mod_api::Mod::new(&bare_host::API, "stop-names-test").unwrap();
+        taxi.load("again", &format!("assert({SET} == true)")).unwrap();
+        let mut rt = Runtime::default();
+        for (name, vm) in [("plates-taxi", taxi), ("plates-bus", bus)] {
+            let hash = "same".into();
+            rt.running.insert(name.into(), Running { vm, hash });
+        }
+        rt.stop(&m, "plates-bus");
+        assert_eq!(labels_owner().as_deref(), Some("plates-taxi"));
+        rt.stop(&m, "plates-taxi");
+        assert_eq!(labels_owner(), None);
     }
 
     #[test]
