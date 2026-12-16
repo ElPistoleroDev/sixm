@@ -19,7 +19,12 @@
 //! record has the id of (so not one of these), a blip sixm made for itself or a
 //! script, the player's own, one the player's waypoint seems to be on, and the
 //! story's mission markers, which `roam` hides itself. So "all" is every icon
-//! of the title's map-icon records, and nothing a script or sixm made.
+//! of the title's map-icon records, and nothing a script or sixm made. With
+//! "all", a record goes even when its blip wasn't in the pool in that pass.
+//!
+//! A blip with no id, or an id no record has, is the title's scripts' or
+//! ours: it is left, as taking a script's blip from under it is not known to
+//! be safe. [`survey`] (`mapicons` in F9) lists what is still on the map.
 //!
 //! The pool is read [`STEP`] slots a frame and the records once a pass, at
 //! most once a second. Layouts are one build's: nothing is done on another.
@@ -45,6 +50,8 @@ const WAYPOINT_ON_IT: u32 = 0x3900_F5CF;
 /// In a blip's slot, as `blipstyle list` reads them (`race.rs`).
 const APPLIED_COUNT_AT: usize = 0x44;
 const APPLIED_AT: usize = 0x48;
+const STYLE_AT: usize = 0x88;
+const POS_AT: usize = 0xD0;
 const SPRITE_AT: usize = 0x128;
 const HANDLE_AT: usize = 0x140;
 const INDEX_AT: usize = 0x144;
@@ -220,6 +227,85 @@ fn records(lists: &[(usize, usize); 2], mut f: impl FnMut(usize, u32)) {
     }
 }
 
+/// `mapicons [n]` in F9: every blip now in the pool, in groups of why it is
+/// there and what it looks like, the biggest first, for finding which of the
+/// game's icons `"all"` doesn't take and where they come from.
+pub(crate) fn survey(most: usize) -> Result<String, String> {
+    let base = title::base();
+    if base <= 1 {
+        return Err("map icons: not the build whose icons can be read".into());
+    }
+    locked(base, || survey_in(&Places::of(base), most))
+}
+
+/// A blip of the survey: why it is there, its sprite and style.
+type Kind = (&'static str, u32, u32);
+
+fn survey_in(places: &Places, most: usize) -> Result<String, String> {
+    let pool = Pool::open(places.pool).ok_or("map icons: no blip pool, or it looks wrong")?;
+    // Each record id, and whether any record with it is shown.
+    let mut ids: HashMap<u32, bool> = HashMap::new();
+    let (mut count, mut shown) = (0usize, 0usize);
+    records(&places.lists, |record, id| {
+        let on = read::<u16>(record + title::ICON_SHOWN_AT) != 0;
+        count += 1;
+        shown += usize::from(on);
+        *ids.entry(id).or_default() |= on;
+    });
+    let made = MADE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    // Per kind: how many, and one of them (handle, id, x, y).
+    let mut kinds: HashMap<Kind, (usize, i32, u32, f32, f32)> = HashMap::new();
+    let mut blips = 0usize;
+    for i in 0..pool.slots {
+        let Some((at, handle)) = pool.blip(i) else { continue };
+        blips += 1;
+        let id: u32 = read(at + title::BLIP_MARKER_AT);
+        let sprite_at: usize = read(at + SPRITE_AT);
+        let sprite = if sprite_at == 0 { 0 } else { word(sprite_at + 8) };
+        let style: u32 = read(at + STYLE_AT);
+        let applied: usize = read(at + APPLIED_AT);
+        let n = read::<u32>(at + APPLIED_COUNT_AT).min(8) as usize;
+        let waypoint = applied != 0 && (0..n).any(|k| word(applied + 4 * k) == WAYPOINT_ON_IT);
+        let why = if read::<u8>(at + title::BLIP_REMOVE_AT) != 0 {
+            "going (taken off)"
+        } else if id == PLAYER {
+            "the player's"
+        } else if made.contains(&handle) {
+            "sixm's or a script's (kept)"
+        } else if waypoint {
+            "waypoint on it (kept)"
+        } else if id == 0 {
+            "no id (not from a record: kept)"
+        } else if title::MARKERS.contains(&id) {
+            "story mission marker (roam)"
+        } else {
+            match ids.get(&id) {
+                None => "id with no record (not from a record: kept)",
+                Some(false) => "record hidden, blip still there",
+                Some(true) => "record shown (not hidden yet)",
+            }
+        };
+        let (x, y): (f32, f32) = (read(at + POS_AT), read(at + POS_AT + 4));
+        let e = kinds.entry((why, sprite, style)).or_insert((0, handle, id, x, y));
+        e.0 += 1;
+    }
+    let mut kinds: Vec<(Kind, (usize, i32, u32, f32, f32))> = kinds.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
+    let total = kinds.len();
+    let lines: Vec<String> = kinds
+        .into_iter()
+        .take(most)
+        .map(|((why, sprite, style), (n, handle, id, x, y))| {
+            format!("{n}x {why}: sprite {sprite:08X} style {style:08X} (one: {handle:#x} id {id:08X} at {x:.0},{y:.0})")
+        })
+        .collect();
+    Ok(format!(
+        "Map icons: {blips} blips in {total} kinds, {count} records ({shown} shown), {} ids; biggest kinds:\n{}",
+        ids.len(),
+        lines.join("\n")
+    ))
+}
+
 #[derive(Default)]
 pub(crate) struct MapIcons {
     /// What to hide, of all resources.
@@ -332,9 +418,17 @@ impl MapIcons {
             .filter(|id| !alone(id, &self.mixed) && !title::MARKERS.contains(id))
             .chain(self.hidden.iter().copied())
             .collect();
+        // With all of them asked for, every record goes, also one whose blip
+        // wasn't in the pool during this pass (the title makes some later).
+        let all = self.want.all;
+        let mixed = &self.mixed;
+        let every = |id: u32| {
+            let ours = id == 0 || id == PLAYER || title::MARKERS.contains(&id);
+            all && !ours && !kept.contains(&id) && !mixed.contains(&id)
+        };
         let (hidden, were) = (&mut self.hidden, &mut self.were);
         records(&places.lists, |record, id| {
-            if !ids.contains(&id) {
+            if !ids.contains(&id) && !every(id) {
                 return;
             }
             hidden.insert(id);
@@ -565,6 +659,7 @@ mod tests {
             (7, 14, FOOD, WAYPOINT_ON_IT),
             (9, 0x03DA_4607, FOOD, 0),      // `roam` hides that one
         ];
+        // 15: a record whose blip isn't in the pool: it goes too.
         let g = Game::new(16, &blips, &[10, 11, 12, PLAYER, 14, 15, 0x03DA_4607]);
         let pool = Pool::open(g.places().pool).unwrap();
         let (at, h) = pool.blip(2).unwrap();
@@ -574,10 +669,24 @@ mod tests {
         g.pass(&mut icons);
         assert!([1, 2, 3, 4].iter().all(|&i| g.removed(i)));
         assert!([5, 6, 7, 9].iter().all(|&i| !g.removed(i)));
-        assert_eq!((0..7).map(|r| g.shown(r)).collect::<Vec<_>>(), [0, 0, 0, 0x0101, 0x0101, 0x0101, 0x0101]);
+        assert_eq!((0..7).map(|r| g.shown(r)).collect::<Vec<_>>(), [0, 0, 0, 0x0101, 0x0101, 0, 0x0101]);
         assert!(icons.mixed.is_empty());
         icons.give_back(&g.places(), |_| true);
         assert!((0..7).all(|r| g.shown(r) == 0x0101));
+    }
+
+    #[test]
+    fn the_survey_says_why_each_icon_is_there() {
+        let blips = [(1, 10, ROOSTER, 0), (2, 13, FOOD, 0), (3, 0, FOOD, 0), (4, 11, FOOD, 0)];
+        let g = Game::new(8, &blips, &[10, 11]);
+        let mut icons = hiding(&[ROOSTER]);
+        g.pass(&mut icons);
+        let said = survey_in(&g.places(), 10).unwrap();
+        assert!(said.contains("4 blips in 4 kinds, 2 records (1 shown), 2 ids"), "{said}");
+        assert!(said.contains("1x going (taken off): sprite AAAA0001"), "{said}");
+        assert!(said.contains("1x id with no record (not from a record: kept): sprite AAAA0002"), "{said}");
+        assert!(said.contains("1x no id (not from a record: kept)"), "{said}");
+        assert!(said.contains("1x record shown (not hidden yet): sprite AAAA0002"), "{said}");
     }
 
     #[test]
