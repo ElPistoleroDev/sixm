@@ -5,6 +5,12 @@ use std::{
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
+/// Areas one resource load may hold. A private area (`{player=id}`) is
+/// checked against one player only, so a resource that gives each player
+/// their own destination needs one per player on it (32 before 2026-12-16).
+pub(super) const AREAS_EACH: usize = 128;
+/// Areas all resources together may hold (256 before 2026-12-16).
+pub(super) const AREAS_ALL: usize = 1024;
 #[derive(Clone)]
 pub(super) struct World(Rc<RefCell<Book>>);
 pub(super) struct Lease(pub(super) Owner);
@@ -120,7 +126,7 @@ impl Lease {
             .filter(|r| r.generation == self.0.generation)
             .count();
         format!(
-            "generation {} places {n}/32 (host {}/256) pending 0 retiring 0 rejected {}",
+            "generation {} places {n}/{AREAS_EACH} (host {}/{AREAS_ALL}) pending 0 retiring 0 rejected {}",
             self.0.generation,
             b.records.len(),
             l.rejected
@@ -200,12 +206,12 @@ impl Owner {
             return Err("invalid");
         }
         let mut b = self.world.0.borrow_mut();
-        let full = b.records.len() >= 256
+        let full = b.records.len() >= AREAS_ALL
             || b.records
                 .values()
                 .filter(|r| r.generation == self.generation)
                 .count()
-                >= 32;
+                >= AREAS_EACH;
         let epoch = b.epoch;
         let l = b.loads.get_mut(&self.generation).ok_or("not_running")?;
         if full {
@@ -283,21 +289,22 @@ mod tests {
     #[test]
     fn limits_and_invalid_changes_do_not_leak() {
         let w = World::default();
-        let loads: Vec<_> = (0..9).map(|_| w.load("x").unwrap()).collect();
-        for l in &loads[..8] {
-            for _ in 0..32 {
+        let full = AREAS_ALL / AREAS_EACH;
+        let loads: Vec<_> = (0..=full).map(|_| w.load("x").unwrap()).collect();
+        for l in &loads[..full] {
+            for _ in 0..AREAS_EACH {
                 l.0.create(Scope::All, [0.; 3], 1., "any").unwrap();
             }
             assert_eq!(l.0.create(Scope::All, [0.; 3], 1., "any"), Err("limit"));
         }
         assert_eq!(
-            loads[8].0.create(Scope::All, [0.; 3], 1., "any"),
+            loads[full].0.create(Scope::All, [0.; 3], 1., "any"),
             Err("limit")
         );
         loads[0].seal();
-        let h = loads[8].0.create(Scope::All, [0.; 3], 1., "any").unwrap();
-        assert_eq!(loads[8].0.change(&h, Some([f32::NAN; 3])), Err("invalid"));
-        assert_eq!(loads[8].0.get(&h).unwrap().rev, 1);
+        let h = loads[full].0.create(Scope::All, [0.; 3], 1., "any").unwrap();
+        assert_eq!(loads[full].0.change(&h, Some([f32::NAN; 3])), Err("invalid"));
+        assert_eq!(loads[full].0.get(&h).unwrap().rev, 1);
     }
 }
 

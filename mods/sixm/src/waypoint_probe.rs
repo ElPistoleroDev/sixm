@@ -8,6 +8,10 @@
 //! next frames, and says which one put it there. Not checked in the game:
 //! none of the three is known to be safe to call; the probe is only run by
 //! someone who types it.
+//!
+//! Scripts set the waypoint with `map.waypoint` through [`setter`]: the
+//! native named in [`SETTER`] once it is checked in the game, until then
+//! only one the probe saw work in this session.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,6 +20,17 @@ use larp_mod_api::{Args, Mod, Vector3, game, natives as n, script::map};
 
 /// MAP natives with the slots `v -> -`.
 pub const CANDIDATES: [u64; 3] = [0x0261F9CB4CC307DC, 0x559F02CA6A239557, 0xE4F44DDCE5829C34];
+/// The native that sets the waypoint, once the probe has named it in the
+/// game. None: not checked yet.
+const SETTER: Option<u64> = None;
+/// What the probe found in this session, for [`setter`].
+static SEEN: Mutex<Option<u64>> = Mutex::new(None);
+
+/// The native `map.waypoint` calls with a place, or none known.
+pub fn setter() -> Option<u64> {
+    SETTER.or_else(|| *SEEN.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// How long a waypoint has to show up after a call.
 const WAIT: Duration = Duration::from_millis(500);
 
@@ -70,6 +85,9 @@ pub fn tick(m: &Mod) {
                 format!("waypointprobe: the waypoint was set by {}", found.join(", "))
             };
             m.log(&text);
+            if let Some(&hash) = p.found.first() {
+                *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(hash);
+            }
             *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
             *guard = None;
         }

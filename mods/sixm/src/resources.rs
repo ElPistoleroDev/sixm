@@ -661,6 +661,74 @@ fn hide_icons(
     })
 }
 
+/// `map.waypoint(x, y, z?)`: the player's own waypoint on the map, there
+/// (`z` defaults to 0: the map's waypoint is flat). `map.waypoint(nil)`
+/// takes it off, but only while it is still the one this resource put there:
+/// a waypoint the player placed since stays. True when done; false when this
+/// build has no known way to set one (see F9 `waypointprobe`), or the game
+/// refused the call. The player can move or clear it at any time; read it
+/// back with `waypoint()`.
+fn map_waypoint(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let (mm, ours) = (m.clone(), Rc::new(std::cell::Cell::new(None::<(f32, f32)>)));
+    vm.function("map", "waypoint", move |_, (x, y, z): (Option<f64>, Option<f64>, Option<f64>)| {
+        let Some(x) = x else {
+            if y.is_some() || z.is_some() {
+                return Err(mlua::Error::runtime("map.waypoint: x and y, or nil"));
+            }
+            let Some(mine) = ours.take() else { return Ok(true) };
+            let active = mm.call(larp_mod_api::natives::IS_WAYPOINT_ACTIVE, &larp_mod_api::Args::new()).map(|r| r.int());
+            let now = read_marker(active, || larp_mod_api::script::map::get_waypoint_coords(&mm));
+            if !still_ours(now, mine) {
+                return Ok(true);
+            }
+            return Ok(larp_mod_api::script::map::set_waypoint_off(&mm).is_some());
+        };
+        let place = point("map.waypoint", Some(x), y, Some(z.unwrap_or(0.))).map_err(mlua::Error::runtime)?;
+        let (Some(place), Some(native)) = (place, crate::waypoint_probe::setter()) else { return Ok(false) };
+        if mm.call(native, &larp_mod_api::Args::new().vector(place)).is_none() {
+            return Ok(false);
+        }
+        ours.set(Some((place.x, place.y)));
+        Ok(true)
+    })
+}
+
+/// `sound.play(name, set)`: one of the game's interface sounds for this
+/// player only. True when played; false when this build knows no native for
+/// it (see F9 `soundprobe`) or the game refused the call. At most
+/// [`SOUNDS_PER_SECOND`] a second per resource; more raise.
+const SOUNDS_PER_SECOND: u32 = 8;
+fn sound_play(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let (mm, budget) = (m.clone(), Rc::new(std::cell::Cell::new((std::time::Instant::now(), 0u32))));
+    vm.function("sound", "play", move |_, (name, set): (String, String)| {
+        let good = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic());
+        if !good(&name) || !good(&set) {
+            return Err(mlua::Error::runtime("sound.play: a name and a set, 1 to 64 printable characters each"));
+        }
+        let (since, n) = budget.get();
+        let (since, n) = if since.elapsed().as_secs() >= 1 { (std::time::Instant::now(), 0) } else { (since, n) };
+        if n >= SOUNDS_PER_SECOND {
+            return Err(mlua::Error::runtime(format!("sound.play: at most {SOUNDS_PER_SECOND} a second")));
+        }
+        budget.set((since, n + 1));
+        Ok(crate::sound_probe::play(&mm, &name, &set))
+    })
+}
+
+/// Whether the waypoint on the map (`now`, as [`read_marker`] gives it) is
+/// still the one put at `mine`: within 2 m across the map.
+fn still_ours(now: Option<Vector3>, mine: (f32, f32)) -> bool {
+    now.is_some_and(|w| (w.x - mine.0).hypot(w.y - mine.1) < 2.0)
+}
+
+#[test]
+fn only_the_waypoint_a_resource_put_there_is_taken_off() {
+    let mine = (100., -200.);
+    assert!(still_ours(Some(Vector3::new(100.5, -200.5, 0.)), mine));
+    assert!(!still_ours(Some(Vector3::new(140., -200., 0.)), mine), "the player moved it");
+    assert!(!still_ours(None, mine), "already gone");
+}
+
 /// Every resource's `map.hide_icons` together: all if one asked for all,
 /// otherwise each sprite once, in order.
 fn icons_to_hide(by_resource: &BTreeMap<String, crate::map_icons::Want>) -> crate::map_icons::Want {
@@ -2533,6 +2601,8 @@ impl Runtime {
         })?;
         let mm = m.clone();
         hide_icons(vm, &self.shared, crate::map_icons::supported(), move || crate::story::free(&mm))?;
+        map_waypoint(vm, m)?;
+        sound_play(vm, m)?;
         nameplate_calls(vm, || sixm_egui::status().error.is_none())?;
         health_calls(vm, m)?;
 
@@ -2855,6 +2925,24 @@ impl Runtime {
             };
             crate::scene_objects::set(&owner, want);
             Ok(true)
+        })?;
+        // Which of this resource's objects is in the middle of the screen.
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("scene", "object_at", move |lua, (reach, width): (Option<f64>, Option<f64>)| {
+            use crate::scene_objects as so;
+            let reach = so::parse_range(reach, so::REACH, 1.0, so::REACH_MAX, "reach").map_err(mlua::Error::runtime)?;
+            let width = so::parse_range(width, so::WIDTH, 0.1, so::WIDTH_MAX, "width").map_err(mlua::Error::runtime)?;
+            let Some(found) = so::object_at(&mm, &owner, reach, width) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("index", found.index + 1)?;
+            t.set("id", found.want.id)?;
+            t.set("x", found.want.at[0])?;
+            t.set("y", found.want.at[1])?;
+            t.set("z", found.want.at[2])?;
+            t.set("model", format!("{:016x}", found.want.model))?;
+            Ok(Some(t))
         })?;
         let (owner, shared, supported) = (b.name.clone(), self.shared.clone(), crate::race::supported(m));
         vm.function("scene", "peds", move |_, list: Option<Table>| {

@@ -1807,6 +1807,11 @@ mod tests {
         let h = server.handle();
         until(|| h.seat(a) == Some(Some((car, true))) && h.seat(b) == Some(Some((car, false)))
             && h.seat(c) == Some(Some((other, true))));
+        // The engine is the driver's game's to say: off until it says it runs.
+        assert_eq!((h.engine(car), h.engine(other)), (Some(false), Some(false)));
+        driver.send_state(PlayerState { seq: 2, flags: flags::DRIVER | flags::IN_VEHICLE | flags::ENGINE, ..driving });
+        until(|| h.engine(car) == Some(true));
+        assert_eq!(h.engine(car + other + 1), None, "a car nobody drives");
         // Reliable messages from a given connection are processed in order.
         // The extra spawn lets us wait until both reports reached the server.
         driver.report_wanted(car, 3);
@@ -1826,6 +1831,50 @@ mod tests {
         driver.report_wanted(car, 3);
         let v = wait_for(&driver, |v| v.shared_wanted.is_some());
         assert_eq!(v.shared_wanted.map(|(o, from, n, _)| (o, from, n)), Some((car, b, 4)));
+    }
+
+    #[test]
+    fn a_wrecked_shared_car_is_told_once_from_its_driver_or_holder() {
+        let (_rt, server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let (driver, holder) = (join("driver"), join("holder"));
+        let a = wait_for(&driver, |v| v.players.len() == 2).id.unwrap();
+        let b = id_of(&holder);
+        driver.spawn_object(ObjectKind::Vehicle, 99, [0.; 3], 0.);
+        holder.spawn_object(ObjectKind::Vehicle, 98, [5., 0., 0.], 0.);
+        let cars = wait_for(&driver, |v| v.objects.len() == 2).objects;
+        let car_of = |owner| cars.values().find(|o| o.owner == owner).unwrap().id;
+        let (car, parked) = (car_of(a), car_of(b));
+        // The game's damage pack: body, then the parts with bit 16 always on, bit 14 a wreck.
+        let damaged = [0.5, 0.0, (1u32 << 16 | 3) as f32];
+        let wrecked = [0.2, 0.0, (1u32 << 16 | 1 << 14 | 3) as f32];
+        let driving = PlayerState {
+            seq: 1, health: 100, seat: -1, vehicle: 99, seat_parent: car, aim: damaged,
+            flags: flags::DRIVER | flags::IN_VEHICLE, ..Default::default()
+        };
+        driver.send_state(driving);
+        let h = server.handle();
+        until(|| h.seat(a) == Some(Some((car, true))));
+        assert!(h.take_wrecks().is_empty(), "damaged is not wrecked");
+        // The driver's game says it is wrecked: told once, however often it says so.
+        driver.send_state(PlayerState { seq: 2, aim: wrecked, ..driving });
+        let mut told = Vec::new();
+        until(|| { told.extend(h.take_wrecks()); !told.is_empty() });
+        driver.send_state(PlayerState { seq: 3, aim: wrecked, ..driving });
+        until(|| h.seat(a) == Some(Some((car, true))));
+        std::thread::sleep(Duration::from_millis(100));
+        told.extend(h.take_wrecks());
+        assert_eq!(told, vec![(car, a)]);
+        // An empty car: the game that holds it sends its state.
+        holder.send_object_state(parked, PlayerState { seq: 1, vehicle: 98, pos: [5., 0., 0.], aim: damaged, ..Default::default() });
+        holder.send_object_state(parked, PlayerState { seq: 2, vehicle: 98, pos: [5., 0., 0.], aim: wrecked, ..Default::default() });
+        let mut told = Vec::new();
+        until(|| { told.extend(h.take_wrecks()); !told.is_empty() });
+        assert_eq!(told, vec![(parked, b)]);
+        // Another game's word on a car it doesn't hold is not taken.
+        driver.send_object_state(parked, PlayerState { seq: 3, vehicle: 98, aim: wrecked, ..Default::default() });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(h.take_wrecks().is_empty());
     }
 
     #[test]
@@ -1938,6 +1987,35 @@ mod tests {
         driver.enroll_street(session,1,99,[0.;3],0.);
         assert_eq!(wait_for(&driver,|v|v.street_denied==Some(1)).street_denied,Some(1));assert!(driver.view().objects.is_empty());
     }
+    /// A resource hears which of its held cars went and why, once; another
+    /// resource hears only its own, and a stopping one hears nothing.
+    #[test]
+    fn a_resource_hears_why_its_held_cars_went() {
+        let (_rt, server, addr) = serve();
+        let c = Client::connect(&addr, "holder", Identity::generate().unwrap()).unwrap();
+        let id = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+        c.send_state(PlayerState { seq: 1, pos: [1.0, 2.0, 3.0], ..PlayerState::default() });
+        let (h, mine, other) = (server.handle(), std::sync::Arc::new(()), std::sync::Arc::new(()));
+        let mut first = None;
+        until(|| {
+            first = h.spawn_held_car(&mine, id, 7);
+            first.is_some()
+        });
+        let first = first.unwrap();
+        assert!(h.take_held_gone(&mine).is_empty());
+        let second = h.spawn_held_car(&mine, id, 7).unwrap();
+        assert_eq!(h.take_held_gone(&mine), vec![(first, id, "replaced")]);
+        assert!(h.take_held_gone(&mine).is_empty(), "told once");
+        let theirs = h.spawn_held_car(&other, id, 7).unwrap();
+        assert!(h.remove_held_car(&mine, id));
+        assert!(h.remove_object(theirs));
+        assert_eq!(h.take_held_gone(&mine), vec![(second, id, "removed")]);
+        h.spawn_held_car(&mine, id, 7).unwrap();
+        h.stop_cars(&mine);
+        assert!(h.take_held_gone(&mine).is_empty(), "a stopping resource is not told");
+        assert_eq!(h.take_held_gone(&other), vec![(theirs, id, "gone")]);
+    }
+
     /// Headless end-to-end transport smoke test: no game or public server.
     /// This proves identity and delivered moves, not native vehicle physics.
     #[test]

@@ -31,6 +31,10 @@ impl Rider {
     }
 }
 
+impl Gone {
+    fn instance_is(&self, instance: &Arc<()>) -> bool { Arc::ptr_eq(instance, &self.instance) }
+}
+
 impl Grant {
     fn belongs_to(&self, instance: &Arc<()>) -> bool { Arc::ptr_eq(instance, &self.instance) }
 
@@ -53,6 +57,18 @@ impl Grant {
 #[derive(Debug, PartialEq)]
 enum Change { Keep, Return(u32), Transfer(u32), Remove }
 
+/// A held car that went: whose resource it was, the car, its holder and why.
+pub(super) struct Gone {
+    instance: Arc<()>,
+    car: u32,
+    holder: u32,
+    why: &'static str,
+}
+
+/// How many gone cars wait for their resources at most; the oldest go first.
+/// Resources take theirs every pass of the server's resource loop.
+const GONE_KEPT: usize = 1024;
+
 impl Hub {
     pub(super) fn release_cars(&mut self, leaving: Session, zone: u32) {
         if self.grants.is_empty() { return; }
@@ -62,14 +78,14 @@ impl Hub {
         for id in ids {
             let o = &self.objects[&id];
             if o.auto_place && o.owner == leaving.0 {
-                self.erase_car(id, zone, leaving.0);
+                self.erase_car(id, zone, leaving.0, Some("left"));
                 continue;
             }
             let change = self.grants.get_mut(&id).unwrap()
                 .leave(leaving, o.owner, zone, id, o.model, &riders, now);
             match change {
                 Change::Keep => {}
-                Change::Remove => self.erase_car(id, zone, leaving.0),
+                Change::Remove => self.erase_car(id, zone, leaving.0, Some("left")),
                 Change::Transfer(next) | Change::Return(next) => {
                     if o.owner != next {
                         let o = self.objects.get_mut(&id).unwrap();
@@ -88,11 +104,18 @@ impl Hub {
         }
     }
 
-    fn erase_car(&mut self, object: u32, zone: u32, except: u32) {
-        if let Some(o) = self.remove_object(object) {
+    fn erase_car(&mut self, object: u32, zone: u32, except: u32, why: Option<&'static str>) {
+        if let Some(o) = self.remove_object_why(object, why) {
             bump(&mut self.object_window.removed, o.kind);
             self.tell_zone(zone, except, &ServerMsg::Removed { object });
         }
+    }
+
+    pub(super) fn note_gone(&mut self, grant: Grant, car: u32, why: &'static str) {
+        if self.held_gone.len() >= GONE_KEPT {
+            self.held_gone.remove(0);
+        }
+        self.held_gone.push(Gone { instance: grant.instance, car, holder: grant.holder.0, why });
     }
 
     fn held(&self, instance: &Arc<()>, who: Session) -> Vec<u32> {
@@ -158,7 +181,7 @@ impl Handle {
         for car in old {
             // Even an old link may be a passenger on a shaky connection.
             if !h.peers.values().any(|p| p.seat_parent == Some(car)) {
-                h.erase_car(car, zone, 0);
+                h.erase_car(car, zone, 0, Some("replaced"));
             }
         }
         drop(h);
@@ -173,15 +196,33 @@ impl Handle {
         let held = h.held(instance, (id, p.conn.stable_id()));
         let Some(car) = p.seat_parent.filter(|c| held.contains(c)).or_else(|| held.last().copied())
             else { return false };
-        h.erase_car(car, zone, 0);
+        h.erase_car(car, zone, 0, Some("removed"));
         true
+    }
+
+    /// The held cars of `instance`'s resource that went since the last call,
+    /// oldest first: `(car, holder, why)`. `why` is `"replaced"` (the holder
+    /// was given another car from the same resource), `"removed"`
+    /// (`remove_held_car`), `"left"` (the holder left and nobody in it took it
+    /// over) or `"gone"` (anything else: `/dv`, an admin, a cleanup).
+    pub fn take_held_gone(&self, instance: &Arc<()>) -> Vec<(u32, u32, &'static str)> {
+        let mut h = hub(&self.hub);
+        if h.held_gone.is_empty() { return Vec::new(); }
+        let mut mine = Vec::new();
+        h.held_gone.retain(|g| {
+            if !g.instance_is(instance) { return true; }
+            mine.push((g.car, g.holder, g.why));
+            false
+        });
+        mine
     }
 
     pub fn stop_cars(&self, instance: &Arc<()>) {
         let mut h = hub(&self.hub);
         let cars: Vec<_> = h.grants.iter().filter(|(_, g)| g.belongs_to(instance))
             .map(|(&id, _)| (id, h.zone_of(h.objects[&id].owner))).collect();
-        for (car, zone) in cars { h.erase_car(car, zone, 0); }
+        for (car, zone) in cars { h.erase_car(car, zone, 0, None); }
+        h.held_gone.retain(|g| !g.instance_is(instance));
     }
 }
 
