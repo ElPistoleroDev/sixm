@@ -1459,6 +1459,9 @@ fn key(name: &str) -> Option<u32> {
         "comma" => 0xBC,
         "period" => 0xBE,
         "numpadmultiply" => 0x6A,
+        "mouseleft" => 0x01,
+        "mouseright" => 0x02,
+        "mousemiddle" => 0x04,
         "numpadadd" => 0x6B,
         "numpadsubtract" => 0x6D,
         "numpaddecimal" => 0x6E,
@@ -2651,10 +2654,19 @@ impl Runtime {
                 || crate::nui::captures_game_input())
         })?;
         let (busy, turned, under) = (others_typing.clone(), wheel, covered.clone());
+        // The host follows no mouse buttons: their presses are this
+        // resource's own edges, from one call to the next.
+        let mouse_was = std::cell::Cell::new(0u8);
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
-                && (mm.key_pressed(vk) || turned(&k)))
+            let open = !console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under();
+            if vk < 0x08 {
+                let (now, bit) = (crate::keys::down(&mm, vk), 1u8 << vk);
+                let was = mouse_was.get() & bit != 0;
+                mouse_was.set(if now { mouse_was.get() | bit } else { mouse_was.get() & !bit });
+                return Ok(open && now && !was);
+            }
+            Ok(open && (mm.key_pressed(vk) || turned(&k)))
         })?;
         let (mm, busy, under) = (m.clone(), others_typing, covered);
         vm.function("input", "down", move |_, k: String| {
@@ -2664,7 +2676,7 @@ impl Runtime {
                 && !crate::nui::captures_game_input()
                 && !busy()
                 && !under()
-                && mm.key_down(vk))
+                && crate::keys::down(&mm, vk))
         })?;
 
         let shared = self.shared.clone();
