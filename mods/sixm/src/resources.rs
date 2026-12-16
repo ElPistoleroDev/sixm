@@ -591,8 +591,15 @@ fn map_location(
 /// `map.hide_icons(list)`: the game's own map icons this resource keeps off
 /// the map, by their sprites (a name or a `0x` hash, as a mark's `icon`), or
 /// `"all"` of them. Nil or an empty list gives them back. True when this build
-/// can; false: the icons stay (also in story mode).
-fn hide_icons(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+/// can and the game is in free roam now; false: the icons stay. In story mode
+/// the choice is kept all the same and applies once in free roam (a resource
+/// can start before the game says which mode it is in).
+fn hide_icons(
+    vm: &Vm,
+    shared: &Rc<RefCell<Shared>>,
+    supported: bool,
+    free: impl Fn() -> bool + 'static,
+) -> Result<(), String> {
     use crate::map_icons::{MAX_SPRITES, Want};
     let (shared, owner) = (shared.clone(), vm.name().to_owned());
     vm.function("map", "hide_icons", move |_, list: Value| {
@@ -622,7 +629,7 @@ fn hide_icons(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<
         } else {
             sh.hidden_icons.insert(owner.clone(), want);
         }
-        Ok(true)
+        Ok(free())
     })
 }
 
@@ -2478,7 +2485,8 @@ impl Runtime {
         map_location(vm, crate::location::supported(m), move |at| {
             crate::location::look(&mm, at)
         })?;
-        hide_icons(vm, &self.shared, crate::map_icons::supported() && crate::story::free(m))?;
+        let mm = m.clone();
+        hide_icons(vm, &self.shared, crate::map_icons::supported(), move || crate::story::free(&mm))?;
         nameplate_calls(vm, || sixm_egui::status().error.is_none())?;
         health_calls(vm, m)?;
 
@@ -4075,7 +4083,7 @@ mod input_tests {
         let shared = Rc::new(RefCell::new(Shared::default()));
         let vm = |name: &str| {
             let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
-            hide_icons(&vm, &shared, true).unwrap();
+            hide_icons(&vm, &shared, true, || true).unwrap();
             vm
         };
         let (a, b) = (vm("rp"), vm("shops"));
@@ -4104,10 +4112,19 @@ mod input_tests {
     fn hidden_icons_on_another_build_keep_nothing() {
         let shared = Rc::new(RefCell::new(Shared::default()));
         let vm = Vm::new("rp", Limits::CLIENT, |_| {}).unwrap();
-        hide_icons(&vm, &shared, false).unwrap();
+        hide_icons(&vm, &shared, false, || true).unwrap();
         vm.load("a", r#"assert(map.hide_icons({"0x2"}) == false)"#).unwrap();
         vm.load("all", r#"assert(map.hide_icons("all") == false)"#).unwrap();
         assert!(shared.borrow().hidden_icons.is_empty());
+    }
+
+    #[test]
+    fn hidden_icons_asked_for_before_free_roam_are_kept() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = Vm::new("rp", Limits::CLIENT, |_| {}).unwrap();
+        hide_icons(&vm, &shared, true, || false).unwrap();
+        vm.load("all", r#"assert(map.hide_icons("all") == false)"#).unwrap();
+        assert_eq!(icons_to_hide(&shared.borrow().hidden_icons), crate::map_icons::Want::all());
     }
 
     #[test]
