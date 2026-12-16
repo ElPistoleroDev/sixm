@@ -1,9 +1,18 @@
 -- Server-owned proximity policy; distances live in the manifest.
 -- Other resources put a player on a channel with emit("voice:join", id, channel)
--- and take them off with emit("voice:leave", id, channel). `on` hears only the
--- server's own scripts, never a player's client.
+-- and take them off with emit("voice:leave", id, channel). emit("voice:listen",
+-- id, channel) puts them on it to hear only, and emit("voice:radio", id, channel)
+-- gives their radio key a channel they are on to talk on (nil: none). `on`
+-- hears only the server's own scripts, never a player's client.
 on("voice:join", function(id, channel) voice.join(id, channel) end)
 on("voice:leave", function(id, channel) voice.leave(id, channel) end)
+on("voice:listen", function(id, channel) voice.listen(id, channel) end)
+on("voice:radio", function(id, channel) voice.radio(id, channel) end)
+-- What this voice can do, for resources that ask with emit("voice:ask_features"), and
+-- once it starts: a voice from before them never answers.
+local FEATURES = {"channels", "listen", "radio"}
+on("voice:ask_features", function() emit("voice:features", table.unpack(FEATURES)) end)
+on("resource_started", function() emit("voice:features", table.unpack(FEATURES)) end)
 local modes = {whisper = 0, normal = 1, shout = 2}
 local labels = {[0] = "whisper", [1] = "normal", [2] = "shout"}
 -- The mode each player chose this session; a new session starts in normal.

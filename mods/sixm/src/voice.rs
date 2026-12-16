@@ -882,17 +882,38 @@ fn a_talk_key_held_over_a_menu_has_to_be_pressed_again() {
     }
 }
 
+/// What the server was last told of the radio key: held (and talking) or not.
+static RADIO_SAID: AtomicBool = AtomicBool::new(false);
+
+/// Tells the server when the radio key starts or stops talking, so it sends
+/// what is said meanwhile on the player's radio channel too.
+fn tell_radio(c: &Client, on: bool) {
+    if RADIO_SAID.swap(on, Ordering::Relaxed) != on {
+        c.emit("sixm:voice:radio", vec![on.into()]);
+    }
+}
+
 fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCounts>) -> u8 {
     let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined() && crate::resources::voice_running()) else {
         crate::keys::hot_toggle(m, false);
+        if RADIO_SAID.swap(false, Ordering::Relaxed)
+            && let Some(c) = client.filter(|c| c.joined())
+        {
+            c.emit("sixm:voice:radio", vec![false.into()]);
+        }
         if let Some(c) = client { drop(c.take_voice()); }
         stop();
         return 0;
     };
     let now = Instant::now();
     static TALKING: AtomicBool = AtomicBool::new(false);
-    let key = crate::keys::talk_held(m, TALKING.load(Ordering::Relaxed));
-    TALKING.store(key, Ordering::Relaxed);
+    static RADIO: AtomicBool = AtomicBool::new(false);
+    let talk = crate::keys::talk_held(m, TALKING.load(Ordering::Relaxed));
+    TALKING.store(talk, Ordering::Relaxed);
+    // The radio key talks as the talk key does, on the radio's channel too.
+    let radio = crate::keys::radio_held(m, RADIO.load(Ordering::Relaxed));
+    RADIO.store(radio, Ordering::Relaxed);
+    let key = talk || radio;
     let front = crate::controller::foreground();
     let ui = crate::console::is_open() || crate::resources::holding_input()
         || crate::menu::is_open() || crate::nui::captures_game_input();
@@ -907,6 +928,7 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
     let visible = indicator(front, hot, m);
     let mode = want(key, visible, with_ui, front, ENABLED.load(Ordering::Acquire));
     let want = mode != 0;
+    tell_radio(c, radio && mode & PUSH != 0);
     if let Some(d) = counts.as_deref_mut() {
         d.key += u32::from(key);
         d.focus_block += u32::from(key && !front);

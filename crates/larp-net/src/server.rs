@@ -335,6 +335,13 @@ struct Peer {
     voice_wideband: bool,
     /// The voice channels a resource put them on, at most [`VOICE_CHANNELS`].
     voice_channels: Vec<u32>,
+    /// Those of [`Self::voice_channels`] they only hear: their talking goes
+    /// out on one only while they hold the radio key for it.
+    voice_listening: Vec<u32>,
+    /// The channel their radio key talks on, one of [`Self::voice_channels`].
+    voice_radio: Option<u32>,
+    /// Whether they hold their radio key, as their client last said.
+    voice_radio_held: bool,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
     /// What goes to them of what is near, and how often.
@@ -381,6 +388,20 @@ const RADIO_PER_SECOND: u32 = 24;
 const VOICE_TALKERS: usize = 8;
 /// The most voice channels one player may be on.
 const VOICE_CHANNELS: usize = 8;
+
+impl Peer {
+    /// The voice channels their talking goes out on now: those they are on
+    /// and do not only hear, and their radio's while they hold its key.
+    fn talking_on(&self) -> Vec<u32> {
+        let mut on: Vec<u32> = self.voice_channels.iter().copied().filter(|c| !self.voice_listening.contains(c)).collect();
+        if let Some(radio) = self.voice_radio.filter(|_| self.voice_radio_held)
+            && !on.contains(&radio)
+        {
+            on.push(radio);
+        }
+        on
+    }
+}
 
 /// Whether a listener, who hears `heard` (who, when last, how far), takes
 /// talker `id` at `far` metres: while it has fewer than [`VOICE_TALKERS`]
@@ -813,7 +834,9 @@ impl Hub {
     }
 
     /// Who gets a voice frame of player `id`: those in its zone within its
-    /// range or on one of its voice channels, each hearing at most
+    /// range or on one of the voice channels it talks on (those it is on but
+    /// does not only hear, and its radio's while it holds the radio key),
+    /// each hearing at most
     /// [`VOICE_TALKERS`], the nearest. None for one who sends too fast or
     /// has not said where they are (nor does a listener who has not).
     fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
@@ -829,7 +852,7 @@ impl Hub {
         if count > VOICE_PER_SECOND {
             return Vec::new();
         }
-        let channels = talker.voice_channels.clone();
+        let channels = talker.talking_on();
         let mut out = Vec::new();
         for (other, p) in self.peers.iter_mut() {
             let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
@@ -1359,29 +1382,67 @@ impl Handle {
             peer.voice_sent = None;
             peer.voice_heard.clear();
             peer.voice_channels.clear();
+            peer.voice_listening.clear();
+            peer.voice_radio = None;
+            peer.voice_radio_held = false;
         }
     }
 
     /// Puts player `id` on voice channel `channel`, whose members hear one
     /// another in a zone, however far apart. Whether they are on it: false
     /// for no player, no voice policy, or [`VOICE_CHANNELS`] already.
+    /// They talk on it freely, also if they only heard it before.
     pub fn join_voice_channel(&self, id: u32, channel: u32) -> bool {
+        self.put_on_voice_channel(id, channel, false)
+    }
+
+    /// Puts player `id` on voice channel `channel` to hear it only: the
+    /// others on it hear them only while they hold the radio key for it
+    /// ([`Self::set_voice_radio`]). Also if they were on it to talk freely.
+    /// Whether they are on it, as for [`Self::join_voice_channel`].
+    pub fn listen_voice_channel(&self, id: u32, channel: u32) -> bool {
+        self.put_on_voice_channel(id, channel, true)
+    }
+
+    fn put_on_voice_channel(&self, id: u32, channel: u32, listen: bool) -> bool {
         let mut h = hub(&self.hub);
         if h.voice_policy.is_none() { return false }
         let Some(peer) = h.peers.get_mut(&id) else { return false };
-        if peer.voice_channels.contains(&channel) { return true }
-        if peer.voice_channels.len() >= VOICE_CHANNELS { return false }
-        peer.voice_channels.push(channel);
+        if !peer.voice_channels.contains(&channel) {
+            if peer.voice_channels.len() >= VOICE_CHANNELS { return false }
+            peer.voice_channels.push(channel);
+        }
+        peer.voice_listening.retain(|c| *c != channel);
+        if listen {
+            peer.voice_listening.push(channel);
+        }
         true
     }
 
-    /// Takes player `id` off voice channel `channel`. Whether they were on it.
+    /// Takes player `id` off voice channel `channel`, and their radio key
+    /// off it. Whether they were on it.
     pub fn leave_voice_channel(&self, id: u32, channel: u32) -> bool {
         let mut h = hub(&self.hub);
         let Some(peer) = h.peers.get_mut(&id) else { return false };
         let before = peer.voice_channels.len();
         peer.voice_channels.retain(|c| *c != channel);
+        peer.voice_listening.retain(|c| *c != channel);
+        if peer.voice_radio == Some(channel) {
+            peer.voice_radio = None;
+        }
         peer.voice_channels.len() != before
+    }
+
+    /// Gives player `id`'s radio key voice channel `channel`, one they are
+    /// on; `None` takes it away. While they hold the key, their talking goes
+    /// out on that channel as well as to those in range. Whether it is set:
+    /// false for no player, or a channel they are not on.
+    pub fn set_voice_radio(&self, id: u32, channel: Option<u32>) -> bool {
+        let mut h = hub(&self.hub);
+        let Some(peer) = h.peers.get_mut(&id) else { return false };
+        if channel.is_some_and(|c| !peer.voice_channels.contains(&c)) { return false }
+        peer.voice_radio = channel;
+        true
     }
 
     /// Players may select a mode, never supply their own distance.
@@ -2729,6 +2790,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             voice_mode: 1,
             voice_wideband:false,
             voice_channels: Vec::new(),
+            voice_listening: Vec::new(),
+            voice_radio: None,
+            voice_radio_held: false,
             voice_heard: Vec::new(),
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),
@@ -2868,6 +2932,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                     ClientMsg::Pong { to, nonce } => { send_to(&shared, to, ServerMsg::Pong { from: id, nonce }); }
                     ClientMsg::Event { name, args } if name == "sixm:voice:wideband" && args.is_empty() => {
                         if let Some(peer) = hub(&shared).peers.get_mut(&id) { peer.voice_wideband = true; }
+                    }
+                    ClientMsg::Event { name, args } if name == "sixm:voice:radio" && matches!(args.as_slice(), [serde_json::Value::Bool(_)]) => {
+                        if let Some(peer) = hub(&shared).peers.get_mut(&id) {
+                            peer.voice_radio_held = args[0] == serde_json::Value::Bool(true);
+                        }
                     }
                     m @ (ClientMsg::Event { .. } | ClientMsg::Command { .. }) => {
                         if !allowance.take() {

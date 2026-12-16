@@ -34,10 +34,11 @@ pub enum Action {
     PageDown,
     HotMic,
     VoiceMap,
+    RadioTalk,
 }
 use Action::*;
 
-const N: usize = 20;
+const N: usize = 21;
 const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
@@ -95,6 +96,7 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (PageDown, "page_down", "Next page / tab", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
     (HotMic, "hotmic", "Hot mic on / off", 0, 0),
     (VoiceMap, "voicemap", "Voice range map", vk::F11, 0),
+    (RadioTalk, "radio", "Radio (hold to talk on it)", 0, 0),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -323,7 +325,11 @@ pub fn takes(id: &str, k: u32) -> bool {
 }
 /// Whether the action `id` is held, so it can have a mouse button.
 fn holds(id: &str) -> bool {
-    index(id) == Some(Talk)
+    index(id).is_some_and(held)
+}
+/// Whether `a` is held to talk, so it can have the hold-only keys.
+fn held(a: Action) -> bool {
+    matches!(a, Talk | RadioTalk)
 }
 /// The mouse buttons held that the action `id` can have: larp reports none.
 pub fn mouse_held(id: &str) -> Option<u32> {
@@ -366,7 +372,7 @@ fn clash(a: Action, b: Action) -> bool {
 fn validate(p: &Profile) -> Result<(), String> {
     for (i, (action, _, label, _, _)) in ACTIONS.iter().enumerate() {
         let b = p[i];
-        if !(key_ok(b.key) || *action == Talk && hold_key(b.key)) || !pad_ok(b.pad) {
+        if !(key_ok(b.key) || held(*action) && hold_key(b.key)) || !pad_ok(b.pad) {
             return Err(format!("{label}: unsupported key or controller binding."));
         }
         if matches!(action, Menu | Console)
@@ -536,7 +542,14 @@ pub fn hot_toggle(m: &Mod, allowed: bool) -> bool {
 /// Whether the talk key or button is held. `was`: it was last time, so letting
 /// go of nothing but pressing LB or RB too does not cut a sentence off.
 pub fn talk_held(m: &Mod, was: bool) -> bool {
-    let b = all(m)[Talk as usize];
+    held_now(m, Talk, was)
+}
+/// Whether the radio key or button is held, as [`talk_held`].
+pub fn radio_held(m: &Mod, was: bool) -> bool {
+    held_now(m, RadioTalk, was)
+}
+fn held_now(m: &Mod, a: Action, was: bool) -> bool {
+    let b = all(m)[a as usize];
     let key = b.key != 0 && down(m, b.key);
     key || b.pad != 0
         && crate::pad_source::sample(m).is_some_and(|p| pad_matches(p.buttons, b.pad) || was && p.buttons & b.pad == b.pad)
@@ -668,7 +681,7 @@ pub fn model(m: &Mod) -> Value {
             }
         }
     }
-    json!({"type":"sixm-rebinds","rows":rows,"keys":keys,"holdKeys":{"talk":talk},"pads":pads,"voice":crate::voice::settings_model()})
+    json!({"type":"sixm-rebinds","rows":rows,"keys":keys,"holdKeys":{"talk":talk.clone(),"radio":talk},"pads":pads,"voice":crate::voice::settings_model()})
 }
 /// The saved file: one from before the talk key could be changed (build 169)
 /// has no row for it. Everything else in it stays as the player set it; the talk
@@ -704,7 +717,7 @@ fn moved(saved_layout: u64, mut p: Profile) -> Profile {
 /// Shortcuts added after the first saved bindings, oldest first: a file from
 /// before one has no row for it. It gets its default key, or none if the
 /// player gave that key to another shortcut.
-const ADDED: [Action; 2] = [Talk, VoiceMap];
+const ADDED: [Action; 3] = [Talk, VoiceMap, RadioTalk];
 
 fn parse_saved(mut body: Value) -> Result<Profile, String> {
     if let Some(rows) = body["rows"].as_array_mut()
@@ -1205,6 +1218,12 @@ mod tests {
             assert!(validate(&p).is_err(), "{}", k.0);
         }
         assert_eq!((code("mouse4"), code("CapsLock")), (Some(0x05), Some(0x14)));
+        // The radio key too, but not the talk key's.
+        let mut p = defaults();
+        p[RadioTalk as usize].key = 0x14;
+        assert!(validate(&p).is_ok());
+        p[RadioTalk as usize].key = b'N' as u32;
+        assert!(validate(&p).is_err(), "talking and the radio on one key");
         // In order: an action's place in the list is its number.
         assert!(ACTIONS.iter().enumerate().all(|(i, a)| a.0 as usize == i));
     }
@@ -1247,6 +1266,7 @@ mod tests {
         assert!(takes("talk", 0x05) && takes("talk", vk::SHIFT) && takes("talk", b'N' as u32));
         assert!(!takes("chat", 0x05) && !takes("chat", vk::SHIFT) && takes("chat", b'Y' as u32));
         assert!(!takes("talk", 0x60), "the number pad");
+        assert!(takes("radio", 0x05) && takes("radio", 0x14) && takes("radio", b'B' as u32));
     }
     #[test]
     fn chord_does_not_also_trigger_plain_dpad() {
