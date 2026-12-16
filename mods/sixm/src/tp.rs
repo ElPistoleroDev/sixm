@@ -52,9 +52,9 @@ const CARRIED: Duration = Duration::from_secs(2);
 const GROUND_LOADS: Duration = Duration::from_secs(5);
 /// A trip shorter than this (m) goes straight there.
 const NEAR: f32 = 150.0;
-/// A direct move to a map marker: how long the ground there may take to load
-/// with the player still standing where they are ([`Stage::Loading`]), and
-/// from how high it is looked for, above the highest ground.
+/// A direct far move: how long the ground there may take to load with the
+/// player still standing where they are ([`Stage::Loading`]), and from how
+/// high it is looked for, above the highest ground.
 const PRELOAD: Duration = Duration::from_secs(3);
 const FAR_LOOK: f32 = 1000.0;
 /// A rider who is not out of the car by then stays in it.
@@ -175,8 +175,8 @@ pub(crate) fn alive(m: &Mod, g: Guid) -> bool {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
-    /// A direct move to a map marker, before it goes: the player stands still
-    /// and in sight where they are while the game loads the place.
+    /// A direct far move, before it goes: the player stands still and in
+    /// sight where they are while the game loads the place.
     Loading,
     Leaving, Above, Probing, Landing, Returning, Settling,
 }
@@ -477,9 +477,10 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool, direct: boo
     let far = probe || from.distance(to) >= NEAR;
     let short = (from.x - to.x).hypot(from.y - to.y) < crate::sky_cam::SHORT_TRIP;
     let stage = if far && !rider { Stage::Leaving } else { Stage::Landing };
-    // A direct move to a map marker loads the ground there first, the player
-    // still here: when it is read they go there in one cut, else by the sky.
-    let loading = direct && probe && stage == Stage::Leaving && !matches!(route, Route::Together(_));
+    // A direct far move loads the ground there first, the player still here:
+    // when it is read they go there in one cut, else by the sky. To a given
+    // height as well as to a map marker.
+    let loading = direct && stage == Stage::Leaving && !matches!(route, Route::Together(_));
     let stage = if loading { Stage::Loading } else { stage };
     let now = Instant::now();
     let refuge = (*FOOT.lock().unwrap_or_else(PoisonError::into_inner))
@@ -930,19 +931,21 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
             let ground = ground_far(m, h.to);
             if ground.is_none() { h.seen = None; }
             if let Some(ground) = ground && steady(ground, &mut h.seen, Instant::now()) {
-                m.log(&format!("tp: ground at the marker read from here after {} ms", elapsed.as_millis()));
+                m.log(&format!("tp: ground at the place read from here after {} ms", elapsed.as_millis()));
                 focus(m, None);
-                if ground < -1.5 {
+                if h.probe && ground < -1.5 {
                     crate::ui::notify(m, "Your marker is in the water. Set it on land.", 5000);
                     return !finish(m, h, true);
                 }
                 crate::puppets::purge_streamed_but(m, h.route.car());
-                h.to.z = ground + h.clearance;
+                // A given height is kept: the reading only says the place is
+                // there (it may be a roof over it).
+                if h.probe { h.to.z = ground + h.clearance; }
                 (Stage::Landing, h.to)
             } else if elapsed >= PRELOAD {
                 // Not loaded from here: the way that looks for it from above,
                 // the view held still.
-                m.log("tp: no ground read at the marker from here; going by the sky");
+                m.log("tp: no ground read at the place from here; going by the sky");
                 focus(m, None);
                 crate::puppets::purge_streamed_but(m, h.route.car());
                 h.seen = None;
