@@ -295,6 +295,8 @@ struct Peer {
     /// The weapon in hand their last state said, 0 for none known. Their
     /// game's claim: nothing here checks it against what they were given.
     weapon: u64,
+    /// The character model their last state said, 0 for none yet.
+    model: u64,
     /// When their state last went to everyone, however far.
     far_sent: Option<Instant>,
     last_state_seq: Option<u32>,
@@ -1371,6 +1373,14 @@ impl Handle {
     /// not know one. It is their game's word, not checked here.
     pub fn weapon(&self, id: u32) -> Option<u64> {
         hub(&self.hub).peers.get(&id).map(|p| p.weapon).filter(|w| *w != 0)
+    }
+
+    /// What player `id` wears, as their game last said (outfit items and,
+    /// where their game sends them, the model and variants), and the model
+    /// of their last state (0 when none yet). None when there is no such
+    /// player or they never said. Their game's word, not checked here.
+    pub fn look(&self, id: u32) -> Option<(u64, Vec<u32>, Option<crate::proto::LookVariants>)> {
+        hub(&self.hub).peers.get(&id).and_then(|p| p.look.clone().map(|(items, v)| (p.model, items, v)))
     }
 
     /// Player `id`'s key and checked Fluxer account, both of the one
@@ -2605,6 +2615,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             tx,
             pos: None,
             weapon: 0,
+            model: 0,
             far_sent: None,
             last_state_seq: None,
             street_session,
@@ -3169,6 +3180,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
                             peer.pos=Some(state.pos);
                             peer.weapon=state.weapon;
+                            peer.model=state.model;
                             peer.heading=state.heading;
                             let before=peer.things_ready;
                             peer.things_ready=things::pose(before,peer.alive);

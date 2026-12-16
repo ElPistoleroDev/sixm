@@ -73,14 +73,20 @@ fn wrap(heading: f32) -> f32 {
 /// Head and shoulders of the player whose nameplate is anchored at `plate`,
 /// from the `side` heading, looking back at them.
 pub(crate) fn framing(plate: [f32; 3], side: f32) -> Shot {
+    framing_far(plate, side, 1.0)
+}
+
+/// [`framing`] from `scale` times as far, at the same angle.
+pub(crate) fn framing_far(plate: [f32; 3], side: f32, scale: f32) -> Shot {
     let look = [plate[0], plate[1], plate[2] - LOOK_BELOW];
+    let (distance, rise) = (DISTANCE * scale, RISE * scale);
     Shot {
         pos: [
-            look[0] - side.sin() * DISTANCE,
-            look[1] + side.cos() * DISTANCE,
-            look[2] + RISE,
+            look[0] - side.sin() * distance,
+            look[1] + side.cos() * distance,
+            look[2] + rise,
         ],
-        pitch: (-RISE).atan2(DISTANCE),
+        pitch: (-rise).atan2(distance),
         heading: wrap(side + PI),
     }
 }
@@ -233,7 +239,7 @@ pub fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
 }
 
 /// Where `player`'s nameplate is anchored: over their puppet's head.
-fn plate_of(m: &Mod, player: u32) -> Option<[f32; 3]> {
+pub(crate) fn plate_of(m: &Mod, player: u32) -> Option<[f32; 3]> {
     let ped = crate::puppets::ped_of(player).filter(|&p| crate::world::exists(m, p))?;
     let at = game::coords(m, ped)?;
     let head = ped::get_ped_bone_coords(

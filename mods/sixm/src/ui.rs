@@ -72,6 +72,10 @@ struct Ui {
     plates_at: Option<std::time::Instant>,
     /// The plates were placed again since they were last drawn.
     plates_new: bool,
+    /// The players' plates and `text3d` words, each as last placed and
+    /// when: `plates` is the fresh ones of both.
+    players: (Vec<plates::Plate>, Option<std::time::Instant>),
+    texts: (Vec<plates::Plate>, Option<std::time::Instant>),
     /// What the painter has now is the plates alone, drawn the quick way.
     plates_alone: bool,
     /// Each plate's picture, made once.
@@ -144,6 +148,8 @@ pub fn start(m: &Mod) {
                 plates: Vec::new(),
                 plates_at: None,
                 plates_new: false,
+                players: (Vec::new(), None),
+                texts: (Vec::new(), None),
                 plates_alone: false,
                 pictures: plates::Pictures::default(),
                 race_hud: None,
@@ -222,11 +228,37 @@ pub fn show_plates(m: &Mod, list: Vec<plates::Plate>) -> bool {
         return false;
     }
     if let Some(u) = ui().as_mut() {
-        u.plates = list;
-        u.plates_at = Some(std::time::Instant::now());
-        u.plates_new = true;
+        u.players = (list, Some(std::time::Instant::now()));
+        merge_plates(u);
     }
     true
+}
+
+/// Words standing in the world (`text3d`), drawn as plain plates with the
+/// players' ones: false where egui is not drawing.
+pub fn show_texts(m: &Mod, list: Vec<plates::Plate>) -> bool {
+    if !usable(m) {
+        return false;
+    }
+    if let Some(u) = ui().as_mut() {
+        u.texts = (list, Some(std::time::Instant::now()));
+        merge_plates(u);
+    }
+    true
+}
+
+fn merge_plates(u: &mut Ui) {
+    let fresh = |at: Option<std::time::Instant>| at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150));
+    let mut all = Vec::new();
+    if fresh(u.players.1) {
+        all.extend(u.players.0.iter().cloned());
+    }
+    if fresh(u.texts.1) {
+        all.extend(u.texts.0.iter().cloned());
+    }
+    u.plates = all;
+    u.plates_at = Some(std::time::Instant::now());
+    u.plates_new = true;
 }
 
 /// Shows the race's numbers in the game's look, or takes them away: false

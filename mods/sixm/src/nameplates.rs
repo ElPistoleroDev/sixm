@@ -290,7 +290,7 @@ pub(crate) const HEAD_BONE: i32 = 21030;
 fn remote(local: Option<u32>, id: u32, loopback: bool) -> bool {
     local.is_some_and(|me| me != id) && id != 0 && !loopback
 }
-fn projected(x: f32, y: f32) -> bool {
+pub(crate) fn projected(x: f32, y: f32) -> bool {
     (0.04..=0.96).contains(&x) && (0.08..=0.96).contains(&y)
 }
 

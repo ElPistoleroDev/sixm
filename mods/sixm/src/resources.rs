@@ -224,6 +224,8 @@ struct Shared {
     hidden_icons: BTreeMap<String, crate::map_icons::Want>,
     /// The organizers the race resource asked for (`race.organizers`).
     race_organizers: Vec<crate::race_organizers::Want>,
+    /// The people each resource placed (`scene.peds`), by resource name.
+    scene_peds: BTreeMap<String, Vec<crate::race_organizers::Want>>,
     /// The words of the game's interaction on each organizer
     /// (`race.organizer_prompt`), and the organizer (from 1) whose
     /// interaction was pressed since the script last looked.
@@ -758,6 +760,12 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     let errors = vm.fire("resource_stopping", &[]);
     crate::anim::release(name);
     crate::car_lights::release(name);
+    crate::player_alpha::release(name);
+    crate::watch_cam::release(name);
+    crate::screen_fx::release(name);
+    crate::world_props::release(name);
+    crate::scene_objects::release(name);
+    crate::text_labels::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -771,6 +779,12 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     shared.borrow_mut().release_failed_start(name);
     crate::anim::release(name);
     crate::car_lights::release(name);
+    crate::player_alpha::release(name);
+    crate::watch_cam::release(name);
+    crate::screen_fx::release(name);
+    crate::world_props::release(name);
+    crate::scene_objects::release(name);
+    crate::text_labels::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -850,6 +864,8 @@ struct Runtime {
     /// The game's own icons kept off the map for `map.hide_icons`.
     map_icons: crate::map_icons::MapIcons,
     race_organizers: crate::race_organizers::Organizers,
+    /// The people of `scene.peds`, all resources together, made as the race's organizers are.
+    scene_peds: crate::race_organizers::Organizers,
     /// The game prompt shown for the race resource (handle, words), and how
     /// the focused organizer was last seen.
     race_prompt: Option<(i32, (String, u32))>,
@@ -1141,6 +1157,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Default::default() };
             crate::low_fps::span("map icons", || rt.map_icons.tick(hidden));
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
+            let people: Vec<crate::race_organizers::Want> = s.scene_peds.values().flatten().copied().take(crate::race_organizers::MOST).collect();
+            rt.scene_peds.tick(m, !people.is_empty(), &people, None);
         }
         {
             let mut s = rt.shared.borrow_mut();
@@ -1308,6 +1326,7 @@ pub fn stop_all(m: &Mod) {
         rt.map_marks.clear(m);
         rt.map_icons.clear();
         rt.race_organizers.clear(m);
+        rt.scene_peds.clear(m);
         rt.race_car.clear(m);
         rt.god.clear(m);
         crate::list_menu::close(m);
@@ -1332,7 +1351,10 @@ pub fn stop_all(m: &Mod) {
 /// Sixm unloading: every resource stopped, and nothing left for a next tick.
 pub fn unload(m: &Mod) {
     stop_all(m);
-    with_rt(|rt| rt.race_organizers.unload(m));
+    with_rt(|rt| {
+        rt.race_organizers.unload(m);
+        rt.scene_peds.unload(m);
+    });
 }
 
 /// `mod sixm sweep [radius]`.
@@ -1706,6 +1728,8 @@ impl Runtime {
         crate::combat::release_hold(name);
         // And the look it gave the player.
         crate::skin::release(name);
+        // And the people it placed.
+        s.scene_peds.remove(name);
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             s.race_organizers.clear();
@@ -2679,6 +2703,160 @@ impl Runtime {
                 return (point.x, point.y, point.z).into_lua_multi(lua);
             }
             Value::Nil.into_lua_multi(lua)
+        })?;
+        // How see-through a player's character is here, and the view on
+        // another player (a server's spectate).
+        let (shared, owner) = (self.shared.clone(), b.name.clone());
+        vm.function("", "player_alpha", move |_, (id, value): (u32, Option<f64>)| {
+            let alpha = crate::player_alpha::alpha_value(value).map_err(mlua::Error::runtime)?;
+            let own = shared.borrow().me.as_ref().is_some_and(|(me, _)| *me == id);
+            crate::player_alpha::ask(&owner, id, own, alpha);
+            Ok(())
+        })?;
+        let (shared, owner, mm) = (self.shared.clone(), b.name.clone(), m.clone());
+        vm.function("camera", "watch", move |_, id: Option<u32>| {
+            if let Some(id) = id {
+                let s = shared.borrow();
+                let other = s.me.as_ref().is_none_or(|(me, _)| *me != id);
+                let known = s.view.as_ref().is_some_and(|v| v.players.contains_key(&id));
+                if !other || !known {
+                    return Ok(false);
+                }
+            }
+            crate::watch_cam::ask(&mm, &owner, id);
+            Ok(true)
+        })?;
+        vm.function("camera", "watching", move |_, ()| Ok(crate::watch_cam::watched()))?;
+        // The game's full screen effects, by tag.
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("screen", "effect", move |_, name: String| {
+            let tag = crate::screen_fx::tag(&name).map_err(mlua::Error::runtime)?;
+            Ok(crate::screen_fx::play(&mm, &owner, tag))
+        })?;
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("screen", "effect_stop", move |_, name: Option<String>| {
+            let tag = name.map(|n| crate::screen_fx::tag(&n)).transpose().map_err(mlua::Error::runtime)?;
+            Ok(crate::screen_fx::stop(&mm, &owner, tag))
+        })?;
+        // The map's own objects of one model near a place, hidden in this game.
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("props", "hide", move |_, (x, y, z, radius, model): (f32, f32, f32, f32, String)| {
+            let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
+            Ok(crate::world_props::hide(&mm, &owner, at, radius, model))
+        })?;
+        let (owner, mm) = (b.name.clone(), m.clone());
+        vm.function("props", "show", move |_, (x, y, z, radius, model): (f32, f32, f32, f32, String)| {
+            let (at, radius, model) = crate::world_props::checked(x, y, z, radius, &model).map_err(mlua::Error::runtime)?;
+            Ok(crate::world_props::show(&mm, &owner, at, radius, model))
+        })?;
+        // Words standing at places in the world.
+        let owner = b.name.clone();
+        vm.function("text3d", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::text_labels::parse(&t)?,
+                None => Vec::new(),
+            };
+            crate::text_labels::set(&owner, want);
+            Ok(true)
+        })?;
+        // Objects and people this resource places, made by each game for itself.
+        let owner = b.name.clone();
+        vm.function("scene", "objects", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::scene_objects::parse(&t)?,
+                None => Vec::new(),
+            };
+            crate::scene_objects::set(&owner, want);
+            Ok(true)
+        })?;
+        let (owner, shared, supported) = (b.name.clone(), self.shared.clone(), crate::race::supported(m));
+        vm.function("scene", "peds", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::race_organizers::parse(&t)?,
+                None => Vec::new(),
+            };
+            if !supported { return Ok(false); }
+            let mut sh = shared.borrow_mut();
+            if want.is_empty() { sh.scene_peds.remove(&owner); } else { sh.scene_peds.insert(owner.clone(), want); }
+            Ok(true)
+        })?;
+        // The gameplay camera, relative to our own character (degrees).
+        let mm = m.clone();
+        vm.function("camera", "relative", move |_, ()| {
+            Ok((crate::camera_kick::pitch(&mm), crate::camera_kick::heading(&mm)))
+        })?;
+        let mm = m.clone();
+        vm.function("camera", "set_relative", move |_, (pitch, heading): (Option<f32>, Option<f32>)| {
+            if pitch.is_some_and(|v| !v.is_finite() || v.abs() > 90.0) || heading.is_some_and(|v| !v.is_finite() || v.abs() > 360.0) {
+                return Err(mlua::Error::runtime("camera.set_relative: pitch -90 to 90, heading -360 to 360"));
+            }
+            Ok(match crate::camera_kick::set(&mm, pitch, heading) {
+                Ok(done) => (done, None),
+                Err(why) => (false, Some(why.to_owned())),
+            })
+        })?;
+        // Our own character's weapons and ammo, as a server's inventory says.
+        let mm = m.clone();
+        vm.function("weapon", "give", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            crate::weapon_api::give(&mm, ped, w);
+            Ok(true)
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "has", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            Ok(game::player_ped(&mm).is_some_and(|ped| crate::weapon_api::has(&mm, ped, w)))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "ammo", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            Ok(game::player_ped(&mm).and_then(|ped| crate::weapon_api::ammo(&mm, ped, w)))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "set_ammo", move |_, (hex, amount): (String, f64)| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            if !amount.is_finite() || amount.fract() != 0.0 || !(0.0..=9999.0).contains(&amount) {
+                return Err(mlua::Error::runtime("weapon.set_ammo: 0 to 9999"));
+            }
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            Ok(crate::weapon_api::set_ammo(&mm, ped, w, amount as i32))
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "remove", move |_, hex: String| {
+            let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok((false, Some("not in free roam or not alive".to_owned()))) };
+            Ok(match crate::weapon_api::remove(&mm, ped, w) {
+                Ok(done) => (done, None),
+                Err(why) => (false, Some(why.to_owned())),
+            })
+        })?;
+        let mm = m.clone();
+        vm.function("weapon", "remove_all", move |_, ()| {
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok((false, Some("not in free roam or not alive".to_owned()))) };
+            Ok(match crate::weapon_api::remove_all(&mm, ped) {
+                Ok(done) => (done, None),
+                Err(why) => (false, Some(why.to_owned())),
+            })
+        })?;
+        // Our own character falls over and gets up after `ms`.
+        let mm = m.clone();
+        vm.function("health", "fall", move |_, ms: Option<f64>| {
+            let ms = match ms {
+                None => 3000.0,
+                Some(v) if v.is_finite() && (500.0..=30_000.0).contains(&v) => v,
+                Some(_) => return Err(mlua::Error::runtime("health.fall: 500 to 30000 ms")),
+            };
+            if crate::story::active(&mm) || crate::combat::dead() {
+                return Ok(false);
+            }
+            let Some(me) = game::player_ped(&mm) else { return Ok(false) };
+            use larp_mod_api::script::task;
+            let fell = task::task_knocked_out(&mm, me, 0, false).is_some();
+            if fell {
+                let _ = task::task_knocked_out_set_duration(&mm, me, ms as i32);
+            }
+            Ok(fell)
         })?;
         // Going to a place (`crate::tp`, in stages when it is far).
         let from = b.name.clone();

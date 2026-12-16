@@ -19,7 +19,7 @@ use crate::world;
 /// the script names no model.
 pub(crate) const DEFAULT_MODEL: u64 = 0x0c61_2b03_bf8b_de40;
 /// The most organizers asked for at once.
-const MOST: usize = 64;
+pub(crate) const MOST: usize = 64;
 /// Made within this many metres of the player, taken away past `FAR`.
 const NEAR: f32 = 120.0;
 const FAR: f32 = 160.0;
@@ -41,6 +41,10 @@ pub(crate) struct Want {
     pub at: [f32; 3],
     pub heading: f32,
     pub model: u64,
+    /// Lying dead rather than standing (`scene.peds` only).
+    pub dead: bool,
+    /// What they wear (`scene.peds` only): a key of [`crate::scene_objects::look_of`].
+    pub look: Option<u64>,
 }
 
 /// `race.organizers({{x=, y=, z=, heading=, model="hex"}, ...})`.
@@ -63,7 +67,7 @@ pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Want>> {
         if !at.iter().chain([&heading]).all(|v| v.is_finite()) {
             return Err(mlua::Error::runtime("an organizer's place is not a number"));
         }
-        let model = match t.get::<Value>("model")? {
+        let mut model = match t.get::<Value>("model")? {
             Value::String(s) => {
                 let s = s.to_str()?;
                 u64::from_str_radix(s.trim_start_matches("0x"), 16)
@@ -72,8 +76,24 @@ pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Want>> {
             Value::Nil => DEFAULT_MODEL,
             _ => return Err(mlua::Error::runtime("an organizer's model is a hex string")),
         };
+        let look = match t.get::<Value>("look")? {
+            Value::Nil => None,
+            Value::Table(l) => {
+                let given = (model != DEFAULT_MODEL).then_some(model);
+                let (worn_by, key) = crate::scene_objects::look(&l, given)?;
+                // The clothes fit their own model only.
+                model = worn_by;
+                Some(key)
+            }
+            _ => return Err(mlua::Error::runtime("an organizer's look is a table")),
+        };
+        let dead = match t.get::<Value>("dead")? {
+            Value::Nil => false,
+            Value::Boolean(b) => b,
+            _ => return Err(mlua::Error::runtime("an organizer's dead is true or false")),
+        };
         if out.len() < MOST {
-            out.push(Want { at, heading: heading.rem_euclid(360.0), model });
+            out.push(Want { at, heading: heading.rem_euclid(360.0), model, dead, look });
         }
     }
     Ok(out)
@@ -104,11 +124,13 @@ struct Organizer {
     tried: Option<Instant>,
     /// The last try at its interaction failed (until one works).
     prompt_failed: bool,
+    /// What it was dressed in (`scene.peds`' look).
+    dressed: crate::outfit::Dressed,
 }
 
 impl Organizer {
     fn new(want: Want) -> Self {
-        Organizer { want, state: State::Away, prompt: None, tried: None, prompt_failed: false }
+        Organizer { want, state: State::Away, prompt: None, tried: None, prompt_failed: false, dressed: Default::default() }
     }
 
     /// Gone from the list: its person and interaction removed. A person
@@ -117,6 +139,9 @@ impl Organizer {
     fn take_away(self, m: &Mod) -> Option<Orphan> {
         if let Some(p) = self.prompt {
             crate::game_interaction::remove(m, p.id);
+        }
+        if let State::Here { ped, .. } = self.state {
+            crate::outfit::cancel_ped(ped);
         }
         leave(self.want, self.state)
     }
@@ -252,7 +277,10 @@ impl Organizers {
                 }
                 State::Here { ped, since, held } => {
                     if !held && since.elapsed() >= SETTLE {
-                        hold(m, ped, o.want.heading);
+                        hold(m, ped, &o.want);
+                    }
+                    if let Some(look) = o.want.look.and_then(crate::scene_objects::look_of) {
+                        crate::outfit::dress(m, &mut o.dressed, ped, look.model, &look.items, &look.variants);
                     }
                     State::Here { ped, since, held: held || since.elapsed() >= SETTLE }
                 }
@@ -265,7 +293,7 @@ impl Organizers {
                 },
                 State::Asked { before, since } => match find(m, &o.want, &before, &held) {
                     Found::One(ped) => {
-                        settle(m, ped, o.want.heading);
+                        settle(m, ped, &o.want);
                         self.made += 1;
                         asking = false;
                         State::Here { ped, since: Instant::now(), held: false }
@@ -533,16 +561,23 @@ fn pick(candidates: &[Guid]) -> Found {
 }
 
 /// Just found: ours, unhurt, keeping to itself, facing its way.
-fn settle(m: &Mod, ped: Guid, heading: f32) {
+fn settle(m: &Mod, ped: Guid, w: &Want) {
     world::make_obedient(m, ped);
+    let _ = world::set_heading(m, ped, w.heading);
+    if w.dead {
+        // Not checked in the game yet: no health, so the body falls and lies.
+        let _ = world::set_health(m, ped, 0);
+        return;
+    }
     let _ = game::set_invincible(m, ped, true);
     let _ = m.call(n::SET_PED_CAN_RAGDOLL, &Args::new().guid(ped).int(0));
-    let _ = world::set_heading(m, ped, heading);
 }
 
 /// Settled on the ground: held there, so no car or player moves it.
-fn hold(m: &Mod, ped: Guid, heading: f32) {
-    let _ = world::set_heading(m, ped, heading);
+fn hold(m: &Mod, ped: Guid, w: &Want) {
+    if !w.dead {
+        let _ = world::set_heading(m, ped, w.heading);
+    }
     let _ = m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
 }
 
@@ -561,7 +596,7 @@ mod tests {
     use super::*;
 
     fn spot(x: f32) -> Want {
-        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL }
+        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL, dead: false, look: None }
     }
 
     #[test]
@@ -633,8 +668,8 @@ mod tests {
             .eval()
             .unwrap();
         let w = parse(&list).unwrap();
-        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL });
-        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035 });
+        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL, dead: false, look: None });
+        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035, dead: false, look: None });
         let bad: Table = lua.load("return {{x=1, y=2}}").eval().unwrap();
         assert!(parse(&bad).is_err());
         let bad: Table = lua.load("return {{x=1, y=2, z=3, model='zz'}}").eval().unwrap();

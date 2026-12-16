@@ -167,7 +167,17 @@ mod game_prompt;
 mod script_markers;
 mod sky_cam;
 mod killer_cam;
+mod player_alpha;
+mod watch_cam;
+mod screen_fx;
 mod fx_trace;
+mod world_props;
+mod waypoint_probe;
+mod armour_probe;
+mod weapon_api;
+mod scene_objects;
+mod camera_kick;
+mod text_labels;
 mod switch_fx;
 mod game_notice;
 mod unload_release;
@@ -378,6 +388,12 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "car out", || tp::out::tick(&ticker));
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
+        watch_cam::tick(&ticker);
+        world_props::tick(&ticker);
+        waypoint_probe::tick(&ticker);
+        armour_probe::tick(&ticker);
+        weapon_api::tick(&ticker);
+        scene_objects::tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -401,6 +417,8 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "anim", || anim::tick_own(&ticker));
         timed(&ticker, "car lights", || car_lights::tick(&ticker));
+        timed(&ticker, "player alpha", || player_alpha::tick(&ticker));
+        screen_fx::tick(&ticker);
         timed(&ticker, "phone", || game_phone::tick(&ticker));
         timed(&ticker, "home", || game_home::tick(&ticker));
         timed(&ticker, "text", game_text::tick);
@@ -409,6 +427,7 @@ fn main(m: Mod, provider: *const ()) {
         low_fps::part(frame, "voice", || net::with_client_or_none(|c| voice::tick(&ticker, c)));
         // Once a frame of the game's, from what the network's tick picked.
         timed(&ticker, "nameplates", || nameplates::draw(&ticker));
+        timed(&ticker, "text3d", || text_labels::draw(&ticker));
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
@@ -446,6 +465,15 @@ fn main(m: Mod, provider: *const ()) {
         tp::stop(&unloader);
         sky_cam::stop(&unloader);
         killer_cam::stop(&unloader);
+        watch_cam::stop(&unloader);
+        player_alpha::stop(&unloader);
+        screen_fx::stop_all(&unloader);
+        world_props::stop(&unloader);
+        waypoint_probe::stop();
+        armour_probe::stop();
+        weapon_api::stop();
+        scene_objects::stop(&unloader);
+        text_labels::stop();
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);
@@ -701,6 +729,12 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         }
         "skycam" => sky_cam::command(m, &w.collect::<Vec<_>>()),
         "killcam" => killer_cam::command(m, &w.collect::<Vec<_>>()),
+        "prophide" => world_props::command(m, false, &w.collect::<Vec<_>>()),
+        "propshow" => world_props::command(m, true, &w.collect::<Vec<_>>()),
+        "waypointprobe" => waypoint_probe::command(m, &w.collect::<Vec<_>>()),
+        "armourprobe" => armour_probe::command(m, &w.collect::<Vec<_>>()),
+        "weaponprobe" => weapon_api::command(m, &w.collect::<Vec<_>>()),
+        "camprobe" => camera_kick::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),
         "fight" => combat::option(w.next(), w.next()),
         "puppets" => match w.next() {
