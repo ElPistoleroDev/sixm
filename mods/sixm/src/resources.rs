@@ -27,7 +27,7 @@
 //! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
 //! - `commands()`: the running resources' own commands here (`{name, help,
 //!   usage, details, resource}`), for the chat's suggestions and help;
-//! - `skin.set(hex)`, `skin.reset()`, `skin.current()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
+//! - `skin.set(hex, look?)`, `skin.reset()`, `skin.current()`, `skin.preset()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
 //!   again; `teleport.player(who)`: go to a player, as `/tp who` does. A
 //!   resource that registers `tp` gets every `/tp`, the console's too;
 //! - `files.read(path)`: a file the resource sent;
@@ -351,6 +351,7 @@ impl Shared {
         self.release_input(owner);
         self.map_marks.remove(owner);
         crate::combat::release_hold(owner);
+        crate::skin::release(owner);
     }
 
     fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
@@ -1583,6 +1584,8 @@ impl Runtime {
         s.map_marks.remove(name);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
+        // And the look it gave the player.
+        crate::skin::release(name);
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             s.race_organizers.clear();
@@ -2530,17 +2533,7 @@ impl Runtime {
                 None => Ok(Value::Nil),
             }
         })?;
-        // Playing as another ped (`crate::skin`): the model as hex.
-        vm.function("skin", "set", move |_, model: String| {
-            let model = u64::from_str_radix(model.trim_start_matches("0x"), 16).map_err(|_| mlua::Error::runtime("not a model hash"))?;
-            crate::skin::become_model(model);
-            Ok(())
-        })?;
-        vm.function("skin", "reset", move |_, ()| {
-            crate::skin::back();
-            Ok(())
-        })?;
-        vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        skin_api(m, vm)?;
         anim_api(vm)?;
         phone_api(vm)?;
         text_api(vm)?;
@@ -2647,6 +2640,47 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         t.set("parts", parts)?;
         Ok(Some(t))
     })
+}
+
+/// Playing as another ped (`crate::skin`): the model as hex, and the key of
+/// one of its looks.
+fn skin_api(m: &Mod, vm: &Vm) -> Result<(), String> {
+    let owner = vm.name().to_owned();
+    vm.function("skin", "set", move |_, (model, look): (String, Option<Table>)| {
+        let model = u64::from_str_radix(model.trim_start_matches("0x"), 16).map_err(|_| mlua::Error::runtime("not a model hash"))?;
+        let Some(look) = look else {
+            crate::skin::become_model(model);
+            return Ok(());
+        };
+        let preset = match look.get::<Value>("preset")? {
+            Value::Nil => None,
+            Value::String(s) => Some(preset_key(&s.to_str()?).ok_or_else(|| mlua::Error::runtime("preset: 1 to 8 hex digits, not 0"))?),
+            _ => return Err(mlua::Error::runtime("preset: hex text, as skin.preset() gives it")),
+        };
+        crate::skin::become_look(&owner, model, preset);
+        Ok(())
+    })?;
+    vm.function("skin", "reset", move |_, ()| {
+        crate::skin::back();
+        Ok(())
+    })?;
+    vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+    let mm = m.clone();
+    vm.function("skin", "preset", move |_, ()| {
+        Ok(match crate::outfit::own_preset(&mm) {
+            Ok(key) => (Some(format!("{key:08x}")), None),
+            Err(why) => (None, Some(why)),
+        })
+    })
+}
+
+/// A look's key as `skin.preset` gives it: up to 8 hex digits, `0x` allowed.
+fn preset_key(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix("0x").unwrap_or(text);
+    if !(1..=8).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().filter(|&key| key != 0)
 }
 
 /// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
@@ -3273,6 +3307,41 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    #[test]
+    fn a_look_key_is_short_hex_and_never_zero() {
+        use super::preset_key;
+        assert_eq!(preset_key("0x55aa1234"), Some(0x55aa_1234));
+        assert_eq!(preset_key("7f"), Some(0x7f));
+        for bad in ["", "0x", "0", "00000000", "+7f", "0x0x7f", "123456789", "look", "7f "] {
+            assert_eq!(preset_key(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_look_set_by_a_script_goes_when_the_resource_stops() {
+        // The player's model is one for the whole client: only this test asks.
+        use super::{Running, Runtime};
+        let m = larp_mod_api::Mod::new(&bare_host::API, "look-test").unwrap();
+        let vm = Vm::new("look-life", Limits::CLIENT, |_| {}).unwrap();
+        super::skin_api(&m, &vm).unwrap();
+        vm.load(
+            "first",
+            r#"
+            skin.set("0x6f4a92e77592f563", {preset = "55aa1234"})
+            for _, bad in {"", "0", "look", 7} do
+                assert(not pcall(skin.set, "6f4a92e77592f563", {preset = bad}))
+            end
+            assert(not pcall(skin.set, "no model", {}))
+        "#,
+        )
+        .unwrap();
+        assert!(crate::skin::owned_by("look-life"));
+        let mut rt = Runtime::default();
+        rt.running.insert("look-life".into(), Running { vm, hash: "same".into() });
+        rt.stop(&m, "look-life");
+        assert!(!crate::skin::owned_by("look-life"));
     }
 
     #[test]
