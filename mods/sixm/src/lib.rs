@@ -856,6 +856,13 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "marker" => script_markers::command(m, w),
         "notice" => game_notice::command(w),
         "blipstyle" => race::style_command(m, w),
+        "mapicons" => {
+            let most = w.next().and_then(|n| n.parse().ok()).unwrap_or(30);
+            let survey = map_icons::survey(most)?;
+            // The console keeps few lines: all of them go to the log too.
+            m.log(&survey);
+            Ok(survey)
+        }
         "listmenu" => list_menu::command(m, w),
         "eval" => {
             let resource = w.next().ok_or("eval <resource> <code>")?;
