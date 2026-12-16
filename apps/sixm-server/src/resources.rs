@@ -968,6 +968,7 @@ impl Host {
         vm.function("", "players", move |lua, ()| {
             let list: Vec<Json> = h.players().iter().map(|p| {
                 let mut j = player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id), h.fluxer(p.id), h.seat(p.id));
+                with_engine(&mut j, &h);
                 with_weapon(&mut j, h.weapon(p.id));
                 with_heading(&mut j, h.heading(p.id));
                 j
@@ -1005,6 +1006,7 @@ impl Host {
         vm.function("", "player", move |lua, id: u32| match h.player(id) {
             Some((p, pos)) => {
                 let mut j = player_json(&p, pos, h.zone(id), h.fluxer(id), h.seat(id));
+                with_engine(&mut j, &h);
                 with_weapon(&mut j, h.weapon(id));
                 with_heading(&mut j, h.heading(id));
                 sixm_script::to_lua(lua, &j)
@@ -1216,6 +1218,14 @@ fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer:
 /// `weapon`: the hash of what the player's last state said they hold, as hex
 /// like the weapons resource's names. Their game's claim; absent when none is
 /// known. Only `player` and `players` carry it, as with `car`.
+/// `car.engine`: whether the car's engine runs, while someone drives it.
+fn with_engine(player: &mut Json, h: &Handle) {
+    let Some(car) = player["car"]["object"].as_u64().and_then(|c| u32::try_from(c).ok()) else { return };
+    if let Some(on) = h.engine(car) {
+        player["car"]["engine"] = Json::Bool(on);
+    }
+}
+
 fn with_weapon(player: &mut Json, weapon: Option<u64>) {
     if let Some(w) = weapon {
         player["weapon"] = Json::String(format!("{w:08x}"));
