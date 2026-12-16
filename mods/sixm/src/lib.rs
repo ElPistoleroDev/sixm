@@ -42,7 +42,10 @@ mod code_patch;
 mod native_guards;
 mod limp_guard;
 mod native_task_order;
+mod aim;
 mod car_doors;
+mod car_enter;
+mod car_paint;
 mod damage;
 mod discord;
 mod paint_factory;
@@ -65,6 +68,7 @@ mod net;
 mod arrival;
 mod npcs;
 mod map_visibility;
+mod map_blips;
 mod map_icons;
 mod live_pause;
 mod location;
@@ -178,6 +182,7 @@ mod weapon_api;
 mod scene_objects;
 mod camera_kick;
 mod text_labels;
+mod world_marks;
 mod switch_fx;
 mod game_notice;
 mod unload_release;
@@ -428,6 +433,7 @@ fn main(m: Mod, provider: *const ()) {
         // Once a frame of the game's, from what the network's tick picked.
         timed(&ticker, "nameplates", || nameplates::draw(&ticker));
         timed(&ticker, "text3d", || text_labels::draw(&ticker));
+        timed(&ticker, "rings", || world_marks::draw(&ticker));
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
@@ -474,6 +480,7 @@ fn main(m: Mod, provider: *const ()) {
         weapon_api::stop();
         scene_objects::stop(&unloader);
         text_labels::stop();
+        world_marks::stop();
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);
@@ -733,7 +740,9 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "propshow" => world_props::command(m, true, &w.collect::<Vec<_>>()),
         "waypointprobe" => waypoint_probe::command(m, &w.collect::<Vec<_>>()),
         "armourprobe" => armour_probe::command(m, &w.collect::<Vec<_>>()),
+        "rayprobe" => aim::command(m, &w.collect::<Vec<_>>()),
         "weaponprobe" => weapon_api::command(m, &w.collect::<Vec<_>>()),
+        "selectprobe" => weapon_api::select_command(m, &w.collect::<Vec<_>>()),
         "camprobe" => camera_kick::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),
         "fight" => combat::option(w.next(), w.next()),
@@ -843,6 +852,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Ok(resources::sweep_report(m, radius))
         }
         "paint" => vehicle_paint::report(m, w.next()),
+        "paintitems" => car_paint::probe(m),
         "drop" => {
             let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;
             net::with_client(|c| c.remove_object(id)).ok_or("not connected")?;

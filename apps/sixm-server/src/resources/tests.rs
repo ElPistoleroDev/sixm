@@ -313,6 +313,20 @@ fn the_weapon_is_added_only_where_it_is_read() {
     assert_eq!(record["weapon"], json!("362c337e"));
 }
 
+/// The heading comes only with a place, between 0 and 360.
+#[test]
+fn the_heading_comes_with_the_place() {
+    let info = larp_net::PlayerInfo { id: 3, name: "n".into(), key: "k".into(), fluxer: None };
+    let mut nowhere = player_json(&info, None, Some(0), None, None);
+    with_heading(&mut nowhere, Some(90.0));
+    assert!(nowhere.get("heading").is_none(), "no place yet");
+    let mut here = player_json(&info, Some([1.0, 2.0, 3.0]), Some(0), None, None);
+    with_heading(&mut here, None);
+    assert!(here.get("heading").is_none(), "none known");
+    with_heading(&mut here, Some(-90.0));
+    assert_eq!(here["heading"], json!(270.0));
+}
+
 /// The client script with the game's functions stood in for: what it drew
 /// and sent.
 #[derive(Default)]

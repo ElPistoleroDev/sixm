@@ -104,6 +104,8 @@ apply, including permissions on commands sent through `execute`.
 | `propshow` | `<model hex> [radius] [0/1]` | For testing: shows what `prophide` hid there again. |
 | `waypointprobe` | `[status]` | For testing: tries the three natives that may set the map's waypoint, one after another, and says which one did (`status` shows the answer). Not checked in the game yet. |
 | `armourprobe` | `[amount/status]` | For testing: tries the four natives that may give your character armour (default 50), one after another, and says which one changed it (`status` shows the answer). Not checked in the game yet. |
+| `rayprobe` | `[reach]` | For testing: calls the game's own ray test once along the camera's line (default 100 m) and shows every value it gave back, next to what scripts' `world.aim` finds, to learn how the ray test answers. Not checked in the game yet. |
+| `selectprobe` | `[weapon hex/unarmed/status]` | For testing: puts that weapon (default bare hands) in your character's hand the way scripts' `weapon.select` does; `status` reads the hand again and says whether it changed. Not checked in the game yet for bare hands. |
 | `weaponprobe` | `[weapon hex/status]` | For testing: gives you the weapon (default the pistol), sets its ammo and reads it back, then tries the natives that may take one weapon or every weapon away, giving it back between tries, and says which one did (`status` shows the answer). Not checked in the game yet. |
 | `camprobe` | `[status]` | For testing: calls each native that may turn the gameplay camera and shows its pitch and heading before and after, to learn which one does. Not checked in the game yet. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |
@@ -137,6 +139,7 @@ commands you don't understand.
 | `vehicles` | none | Inspect parked vehicle handling. |
 | `sweep` | `[radius]` | Whether the game's own vehicles are being taken away (with `ambient = false`, or in a race without traffic), what the last look took and why the others stayed. With a radius in metres, each vehicle within it, nearest first (up to 20): model, distance, speed, population type and what the sweep makes of it. |
 | `paint` | `[#player]` or `@object` | Read vehicle paint slots if supported. Defaults to your current vehicle. |
+| `paintitems` | none | For testing: writes every paint item in this game's catalog, with its slot (primary, secondary, tertiary, trim) and the catalog's colour, to `paint-items.tsv` in SixM's data folder, and says how many each slot has. Reads only; nothing is painted. |
 | `npcs` | none | Report shared population state. |
 | `peds` | none | Inspect pedestrian handling. |
 | `riders` | none | Inspect NPC riders. |

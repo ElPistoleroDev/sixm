@@ -219,6 +219,8 @@ struct Shared {
     /// What each other resource asked the map to show (`map.marks`), by
     /// resource name.
     map_marks: std::collections::BTreeMap<String, Vec<crate::race::Mark>>,
+    /// Each resource's static blips (`map.blips`), by resource name.
+    map_blips: std::collections::BTreeMap<String, Vec<crate::map_blips::Blip>>,
     /// The game's own icons each resource keeps off the map (`map.hide_icons`),
     /// by resource name.
     hidden_icons: BTreeMap<String, crate::map_icons::Want>,
@@ -355,6 +357,7 @@ impl Shared {
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
         self.map_marks.remove(owner);
+        self.map_blips.remove(owner);
         self.hidden_icons.remove(owner);
         crate::nameplates::set_labels(owner, None);
         crate::combat::release_hold(owner);
@@ -563,6 +566,30 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
     })
 }
 
+/// `map.blips(list)`: this resource's static blips, a list of
+/// `{x, y, z, label?, icon?}`. Nil or an empty list takes them off. All
+/// resources share the 1024 sixm makes. True when this build can draw them;
+/// false: show them another way.
+fn map_blips(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("map", "blips", move |_, list: Option<Table>| {
+        let blips = match list {
+            Some(l) => crate::map_blips::parse(&l)?,
+            None => Vec::new(),
+        };
+        if !supported {
+            return Ok(false);
+        }
+        let mut sh = shared.borrow_mut();
+        if blips.is_empty() {
+            sh.map_blips.remove(&owner);
+        } else {
+            sh.map_blips.insert(owner.clone(), blips);
+        }
+        Ok(true)
+    })
+}
+
 /// `map.location(x?, y?, z?)`: the names the game gives a place, or where
 /// our own ped is: `{street, cross}`, `cross` another street close by
 /// (usually the one that crosses), nil where it has none. Read only.
@@ -766,6 +793,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::world_props::release(name);
     crate::scene_objects::release(name);
     crate::text_labels::release(name);
+    crate::world_marks::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -785,6 +813,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::world_props::release(name);
     crate::scene_objects::release(name);
     crate::text_labels::release(name);
+    crate::world_marks::release(name);
     crate::tp::out::release(name);
     crate::game_phone::release(name);
     crate::game_home::release(name);
@@ -861,6 +890,8 @@ struct Runtime {
     race_marks: crate::race::RaceMarks,
     /// The game's blips and checkpoints for `map.marks`, all resources together.
     map_marks: crate::race::RaceMarks,
+    /// The game's blips for `map.blips`, all resources together.
+    map_blips: crate::map_blips::MapBlips,
     /// The game's own icons kept off the map for `map.hide_icons`.
     map_icons: crate::map_icons::MapIcons,
     race_organizers: crate::race_organizers::Organizers,
@@ -1154,6 +1185,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
             let mine = crate::race::merged(&s.map_marks);
             rt.map_marks.tick(m, !mine.is_empty(), &mine);
+            let blips = crate::map_blips::merged(&s.map_blips);
+            crate::low_fps::span("map blips", || rt.map_blips.tick(m, &blips));
             let hidden = if crate::story::free(m) { icons_to_hide(&s.hidden_icons) } else { Default::default() };
             crate::low_fps::span("map icons", || rt.map_icons.tick(hidden));
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
@@ -1324,6 +1357,7 @@ pub fn stop_all(m: &Mod) {
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
         rt.map_marks.clear(m);
+        rt.map_blips.clear(m);
         rt.map_icons.clear();
         rt.race_organizers.clear(m);
         rt.scene_peds.clear(m);
@@ -1364,7 +1398,7 @@ pub fn sweep_report(m: &Mod, radius: Option<f32>) -> String {
 
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
-    with_rt(|rt| format!("{} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))
+    with_rt(|rt| format!("{} | {} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.map_blips.report(), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))
 }
 
 pub fn report() -> String {
@@ -1425,6 +1459,9 @@ fn key(name: &str) -> Option<u32> {
         "comma" => 0xBC,
         "period" => 0xBE,
         "numpadmultiply" => 0x6A,
+        "mouseleft" => 0x01,
+        "mouseright" => 0x02,
+        "mousemiddle" => 0x04,
         "numpadadd" => 0x6B,
         "numpadsubtract" => 0x6D,
         "numpaddecimal" => 0x6E,
@@ -1720,6 +1757,7 @@ impl Runtime {
         }
         // Its map marks go with it; the next tick takes them off the map.
         s.map_marks.remove(name);
+        s.map_blips.remove(name);
         // And the game's icons it kept off it come back.
         s.hidden_icons.remove(name);
         // And its names for players: the normal nameplates come back.
@@ -2472,6 +2510,7 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        map_blips(vm, &self.shared, crate::map_blips::supported(m))?;
         let mm = m.clone();
         map_location(vm, crate::location::supported(m), move |at| {
             crate::location::look(&mm, at)
@@ -2615,10 +2654,19 @@ impl Runtime {
                 || crate::nui::captures_game_input())
         })?;
         let (busy, turned, under) = (others_typing.clone(), wheel, covered.clone());
+        // The host follows no mouse buttons: their presses are this
+        // resource's own edges, from one call to the next.
+        let mouse_was = std::cell::Cell::new(0u8);
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
-                && (mm.key_pressed(vk) || turned(&k)))
+            let open = !console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under();
+            if vk < 0x08 {
+                let (now, bit) = (crate::keys::down(&mm, vk), 1u8 << vk);
+                let was = mouse_was.get() & bit != 0;
+                mouse_was.set(if now { mouse_was.get() | bit } else { mouse_was.get() & !bit });
+                return Ok(open && now && !was);
+            }
+            Ok(open && (mm.key_pressed(vk) || turned(&k)))
         })?;
         let (mm, busy, under) = (m.clone(), others_typing, covered);
         vm.function("input", "down", move |_, k: String| {
@@ -2628,7 +2676,7 @@ impl Runtime {
                 && !crate::nui::captures_game_input()
                 && !busy()
                 && !under()
-                && mm.key_down(vk))
+                && crate::keys::down(&mm, vk))
         })?;
 
         let shared = self.shared.clone();
@@ -2759,6 +2807,28 @@ impl Runtime {
             crate::text_labels::set(&owner, want);
             Ok(true)
         })?;
+        // Rings lying in the world, and a line of help in the corner.
+        let owner = b.name.clone();
+        vm.function("rings", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::world_marks::parse(&t)?,
+                None => Vec::new(),
+            };
+            crate::world_marks::set(&owner, want);
+            Ok(true)
+        })?;
+        // Straight lines between places in the world.
+        let owner = b.name.clone();
+        vm.function("lines3d", "set", move |_, list: Option<Table>| {
+            let want = match list {
+                Some(t) => crate::world_marks::parse_lines(&t)?,
+                None => Vec::new(),
+            };
+            crate::world_marks::set_lines(&owner, want);
+            Ok(true)
+        })?;
+        let owner = b.name.clone();
+        vm.function("hint", "set", move |_, text: Option<String>| Ok(crate::world_marks::hint(&owner, text.as_deref()).is_some()))?;
         // Objects and people this resource places, made by each game for itself.
         let owner = b.name.clone();
         vm.function("scene", "objects", move |_, list: Option<Table>| {
@@ -2823,6 +2893,12 @@ impl Runtime {
             Ok(crate::weapon_api::set_ammo(&mm, ped, w, amount as i32))
         })?;
         let mm = m.clone();
+        vm.function("weapon", "select", move |_, name: String| {
+            let w = crate::weapon_api::parse_hand(&name).map_err(mlua::Error::runtime)?;
+            let Some(ped) = crate::weapon_api::me(&mm) else { return Ok(false) };
+            Ok(crate::weapon_api::select(&mm, ped, w))
+        })?;
+        let mm = m.clone();
         vm.function("weapon", "remove", move |_, hex: String| {
             let w = crate::weapon_api::parse(&hex).map_err(mlua::Error::runtime)?;
             let Some(ped) = crate::weapon_api::me(&mm) else { return Ok((false, Some("not in free roam or not alive".to_owned()))) };
@@ -2865,16 +2941,31 @@ impl Runtime {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
-            // No sky camera, and no longer than finding the ground takes.
-            let direct = match opts {
-                Some(o) => o.get::<Option<bool>>("direct")?.unwrap_or(false),
-                None => false,
+            // No sky camera, and no longer than finding the ground takes;
+            // which way to face on arrival.
+            let (direct, heading) = match opts {
+                Some(o) => (o.get::<Option<bool>>("direct")?.unwrap_or(false), o.get::<Option<f32>>("heading")?),
+                None => (false, None),
             };
+            if heading.is_some_and(|h| !h.is_finite() || h.abs() > 100_000.0) {
+                return Err(mlua::Error::runtime("not a heading"));
+            }
+            crate::tp::ask_face(heading);
             if ground == Some(true) {
                 crate::tp::ask_ground(x, y, direct, &from);
             } else {
                 crate::tp::ask_at(x, y, z, direct, &from);
             }
+            Ok(())
+        })?;
+        // A plain move: set there with no freeze, hold, camera or ground
+        // wait; the player keeps moving as before (`crate::tp::ask_plain`).
+        vm.function("teleport", "plain", move |_, (x, y, z): (f32, f32, f32)| {
+            if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
+                return Err(mlua::Error::runtime("not a place"));
+            }
+            crate::tp::ask_face(None);
+            crate::tp::ask_plain(x, y, z);
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
@@ -2943,6 +3034,9 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     vm.function("car", "flip", act("flip"))?;
     car_door_functions(vm, shared, m)?;
     car_out_function(vm, shared, m)?;
+    car_enter_function(vm, shared, m)?;
+    car_paint_function(vm, shared, m)?;
+    world_aim_function(vm, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
         let Some((body, parts)) = crate::damage::tools::health(&m) else {
@@ -3001,6 +3095,80 @@ fn car_out_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<()
             Ok(()) => (true, None),
             Err(why) => (false, Some(why)),
         })
+    })
+}
+
+/// `car.enter(car, seat?)`: our player put straight into a seat of that
+/// shared car (the driver's when left out; see `car_enter`). True, or false
+/// and why. Nothing is kept.
+fn car_enter_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, m) = (shared.clone(), m.clone());
+    vm.function("car", "enter", move |_, (obj, seat): (Value, Option<i64>)| {
+        let Ok(Some(id)) = crate::car_doors::obj_id(&obj) else {
+            return Err(mlua::Error::runtime("car.enter: car is a shared car's id"));
+        };
+        let seat = crate::car_enter::parse_seat(seat).map_err(mlua::Error::runtime)?;
+        let view = sh.borrow();
+        Ok(match crate::car_enter::enter(&m, view.view.as_ref(), id, seat) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.why())),
+        })
+    })
+}
+
+/// `car.paint(car, {primary=, secondary=, tertiary=, trim=})`: fits catalog
+/// paint items to a stopped, empty shared car our game holds (see
+/// `car_paint`). True and how many items were sent, or false and why.
+fn car_paint_function(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, m) = (shared.clone(), m.clone());
+    vm.function("car", "paint", move |lua, (obj, items): (Value, Table)| {
+        let Ok(Some(id)) = crate::car_doors::obj_id(&obj) else {
+            return Err(mlua::Error::runtime("car.paint: car is a shared car's id"));
+        };
+        let mut wants = Vec::new();
+        for pair in items.pairs::<String, Value>() {
+            let (name, value) = pair?;
+            let slot = crate::car_paint::slot_named(&name).ok_or_else(|| {
+                mlua::Error::runtime("car.paint: slots are primary, secondary, tertiary and trim")
+            })?;
+            let item = match &value {
+                Value::String(s) => crate::car_paint::parse_item(Some(&*s.to_str()?), None),
+                Value::Integer(i) => crate::car_paint::parse_item(None, Some(*i as f64)),
+                Value::Number(f) => crate::car_paint::parse_item(None, Some(*f)),
+                _ => None,
+            }
+            .ok_or_else(|| mlua::Error::runtime("car.paint: an item is a number or 1-8 hex digits"))?;
+            wants.push((slot, item));
+        }
+        if wants.is_empty() {
+            return Err(mlua::Error::runtime("car.paint: give at least one slot"));
+        }
+        let view = sh.borrow();
+        Ok(match crate::car_paint::paint(&m, view.view.as_ref(), id, &wants) {
+            Ok(sent) => (true, Value::Integer(sent as _)),
+            Err(why) => (false, Value::String(lua.create_string(why.why())?)),
+        })
+    })
+}
+
+/// `world.aim([reach])`: the vehicle or ped in the middle of the screen (see
+/// `aim`), or nil. Read on each call; nothing is kept.
+fn world_aim_function(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let m = m.clone();
+    vm.function("world", "aim", move |lua, reach: Option<f64>| {
+        let reach = crate::aim::parse_reach(reach).map_err(mlua::Error::runtime)?;
+        let Some(hit) = crate::aim::aim(&m, reach) else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        t.set("x", hit.at.x)?;
+        t.set("y", hit.at.y)?;
+        t.set("z", hit.at.z)?;
+        t.set("kind", if hit.vehicle { "vehicle" } else { "ped" })?;
+        t.set("model", hit.model.map(|h| format!("{h:016x}")))?;
+        t.set("car", hit.object)?;
+        t.set("player", hit.player)?;
+        Ok(Some(t))
     })
 }
 
