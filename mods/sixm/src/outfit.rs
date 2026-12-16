@@ -756,6 +756,18 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     Some((items, wire))
 }
 
+/// The key of the look our player was made with (`skin.preset`), or why not.
+pub(crate) fn own_preset(m: &Mod) -> Result<u32, &'static str> {
+    if base().is_none() {
+        return Err("looks cannot be read on this game build");
+    }
+    match game::player_ped(m).and_then(variants::active_preset) {
+        Some(Some(key)) => Ok(key),
+        Some(None) => Err("this look has no key"),
+        None => Err("the look cannot be read now"),
+    }
+}
+
 /// `mod sixm outfit [player id]` takes a read-only snapshot, not a restyle.
 pub fn report(m: &Mod, id: Option<u32>) -> String {
     if base().is_none() {
@@ -781,7 +793,11 @@ pub fn report(m: &Mod, id: Option<u32>) -> String {
         if ids.is_empty() { return "none".into(); }
         ids.iter().map(|i| format!("{i:08x}")).collect::<Vec<_>>().join(" ")
     });
-    format!("{who} model={model}; hair {hair}; inventory {items}; rendered wearables {rendered}")
+    let preset = match variants::active_preset(p) {
+        Some(key) => key.map_or_else(|| "none".to_owned(), |v| format!("{v:08x}")),
+        None => "unavailable".into(),
+    };
+    format!("{who} model={model}; preset {preset}; hair {hair}; inventory {items}; rendered wearables {rendered}")
 }
 
 #[cfg(test)]
