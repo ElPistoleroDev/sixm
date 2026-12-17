@@ -51,7 +51,10 @@ refused with a message.
 
 ## Ship it to players
 
-1. Download `SixM-Windows-Launcher.zip` from a release and extract it.
+1. Download `SixM-Windows-Launcher.zip` from a release and extract it. Test-build releases (`test-<n>`,
+   built from `test-build/**` branches) have it too, next to `sixm.dll`, `sixm_host.dll` and
+   `SHA256SUMS.txt`. Use a launcher built from source that has this feature: an older launcher ignores
+   `sixm-pin.json` and installs the latest official release.
 2. Add your `sixm-pin.json` to that folder, next to `sixm-launcher.exe` and `launcher.bat`.
 3. Zip the folder again and give it to your players. They extract it and run `launcher.bat`, as the
    [launcher guide](../../apps/sixm-launcher/README.txt) says.

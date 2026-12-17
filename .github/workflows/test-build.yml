@@ -1,6 +1,8 @@
 # Builds the two client DLLs of a test-build/** branch for in-game testing, as
 # docs/dev/building.md says, and publishes them as a pre-release with the notes in
 # .github/test-build-notes.md. Nothing is signed, and it is never the latest release.
+# The fork's maintainer asked for the launcher ZIP in it too (SixM-Windows-Launcher.zip,
+# built as tools/build_launcher.ps1 does, with its usual pinned host inside).
 name: test build
 
 on:
@@ -35,7 +37,15 @@ jobs:
           if ((Get-Item target/release/sixm.dll).Length -le (Get-Item $env:SIXM_NUI_HOST_EXE).Length) { throw 'sixm.dll has no pages inside' }
           New-Item -ItemType Directory out | Out-Null
           Copy-Item target/release/sixm.dll, target/release/sixm_host.dll out
-          Get-FileHash out/*.dll | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
+      - name: Build the launcher ZIP
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+          & tools/build_launcher.ps1
+          Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+          & apps/sixm-launcher/package.ps1
+          Move-Item dist/SixM-Windows-Launcher.zip out
+          Get-FileHash out/*.dll, out/*.zip | ForEach-Object { $_.Hash.ToLower() + ' *' + (Split-Path $_.Path -Leaf) } | Tee-Object out/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: sixm-test-build
@@ -66,6 +76,6 @@ jobs:
             tr -d '\r' < out/SHA256SUMS.txt
             printf '```\n'
           } > notes.md
-          gh release create "$TAG" out/sixm.dll out/sixm_host.dll out/SHA256SUMS.txt \
+          gh release create "$TAG" out/sixm.dll out/sixm_host.dll out/SixM-Windows-Launcher.zip out/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "SixM test build ${{ github.run_number }}" --notes-file notes.md
