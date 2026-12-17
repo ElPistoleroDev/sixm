@@ -1,6 +1,7 @@
 use larp_net::update::{Extras, FROM, Manifest, check_with, sha256_hex};
 #[cfg(windows)]
 mod gui;
+mod pinned;
 mod portable_host;
 mod runners;
 
@@ -795,8 +796,24 @@ fn act(selected: &Plan, what: Act) -> Result<(), String> {
     }
     portable_host::verify()?;
     forget_server_build(what, &selected.mods);
-    update(&selected.mods, game_running)?;
-    portable_host::install_in(&selected.host_dir, game_running)?;
+    // An operator's sixm-pin.json beside the launcher names the release to
+    // use; then the latest signed release is not put back over it, and a
+    // host that came with that release stays with its client.
+    let here = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let embedded_host = match pinned::run(here, &selected.mods, &selected.host_dir, game_running) {
+        pinned::Pinned::Off => {
+            update(&selected.mods, game_running)?;
+            true
+        }
+        pinned::Pinned::EmbeddedHost => true,
+        pinned::Pinned::OwnHost => false,
+        pinned::Pinned::Kept => !selected.host_dir.join("sixm_host.dll").is_file(),
+    };
+    if embedded_host {
+        portable_host::install_in(&selected.host_dir, game_running)?;
+    }
     prepare_port_profile(selected)?;
     let Some(verb) = selected.family.start_verb() else {
         say!("SixM is installed in this runner's mods folder.");

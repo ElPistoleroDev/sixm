@@ -15,6 +15,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `sixm-launcher/`: Build script, host pin, packaging script and launch shortcuts.
 - `sixm-launcher/src/main.rs`: Launcher installation, update and startup flow.
 - `sixm-launcher/src/portable_host.rs`: Embedded host handling.
+- `sixm-launcher/src/pinned.rs`: A release named by a server operator's `sixm-pin.json`, with its host, checked against its `SHA256SUMS.txt`.
 - `sixm-list/`: Node app outside Cargo; local entry point in dev.js.
 - `sixm-list/api/`: Heartbeat and listing HTTP handlers.
 - `sixm-list/lib/`: Listing logic and request limits.
