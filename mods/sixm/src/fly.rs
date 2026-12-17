@@ -16,12 +16,19 @@
 //! car or while dead. Stopping lets the character go where it is, facing the
 //! way the camera looks: from high up it falls. Hiding the character is not
 //! part of this: a resource that wants that uses `player_alpha`.
+//!
+//! `opts.invincible` also keeps the character from harm while flying, by
+//! god mode's own rules ([`crate::god::God::separate`]): only protection
+//! set here is undone when the flight ends, and other players' hits are
+//! not applied meanwhile.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n, vk};
 
+use crate::god::God;
 use crate::world;
 
 /// Metres a second forward at the default speed.
@@ -37,18 +44,19 @@ const SIDE: f32 = 0.5;
 /// The longest frame counted (s): a stall doesn't throw the character far.
 const LONGEST_FRAME: f32 = 0.1;
 
-/// What a resource asked for: the forward speed (m/s) and the virtual keys
-/// that go straight up and down.
+/// What a resource asked for: the forward speed (m/s), the virtual keys
+/// that go straight up and down, and whether the character can't be hurt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Opts {
     pub speed: f32,
     pub up: u32,
     pub down: u32,
+    pub invincible: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { speed: DEFAULT_SPEED, up: vk::key('e'), down: vk::key('q') }
+        Self { speed: DEFAULT_SPEED, up: vk::key('e'), down: vk::key('q'), invincible: false }
     }
 }
 
@@ -82,6 +90,26 @@ fn fly() -> MutexGuard<'static, Option<Fly>> {
 
 fn ended() -> MutexGuard<'static, Option<Guid>> {
     ENDED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps the flying character from harm when asked; ticked on after the
+/// flight until what it set is undone.
+static SHIELD: Mutex<Option<God>> = Mutex::new(None);
+/// Whether it does now.
+static SHIELDED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a flight keeps the character from harm now: relayed hits are
+/// not applied.
+pub fn invincible() -> bool {
+    SHIELDED.load(Ordering::Acquire)
+}
+
+fn shield(m: &Mod, want: bool) {
+    let mut guard = SHIELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let god = guard.get_or_insert_with(God::separate);
+    god.want(want);
+    god.tick(m);
+    SHIELDED.store(god.is_on(), Ordering::Release);
 }
 
 /// Whether the player flies now.
@@ -134,6 +162,10 @@ pub fn stop(m: &Mod) {
     for ped in [ped, left].into_iter().flatten() {
         let_go(m, ped);
     }
+    if let Some(god) = SHIELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        god.clear(m);
+    }
+    SHIELDED.store(false, Ordering::Release);
 }
 
 /// Which way the keys held push: forward, right and up, each -1 to 1, and
@@ -222,6 +254,8 @@ pub fn tick(m: &Mod) {
     if let Some(ped) = ended().take() {
         let_go(m, ped);
     }
+    let invincible = fly().as_ref().is_some_and(|f| f.opts.invincible);
+    shield(m, invincible);
     let mut guard = fly();
     if guard.is_none() {
         return;

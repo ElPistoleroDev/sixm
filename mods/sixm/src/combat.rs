@@ -434,8 +434,9 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             if combat().dead.is_some() {
                 return;
             }
-            // God mode (an admin's, see `crate::god`): other players can't hurt us.
-            if crate::god::on() {
+            // God mode (an admin's, see `crate::god`) or a flight asked to
+            // be invincible (`crate::fly`): other players can't hurt us.
+            if crate::god::on() || crate::fly::invincible() {
                 return;
             }
             // The game's own path: its damage event, with the attacker's

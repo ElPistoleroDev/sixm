@@ -2871,6 +2871,7 @@ impl Runtime {
             let mut want = crate::fly::Opts::default();
             if let Some(o) = opts {
                 want.speed = crate::fly::speed(o.get::<Option<f64>>("speed")?).map_err(mlua::Error::runtime)?;
+                want.invincible = o.get::<Option<bool>>("invincible")?.unwrap_or(false);
                 for (field, slot) in [("up", &mut want.up), ("down", &mut want.down)] {
                     if let Some(name) = o.get::<Option<String>>(field)? {
                         *slot = key(&name)
