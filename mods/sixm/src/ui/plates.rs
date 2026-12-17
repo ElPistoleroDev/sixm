@@ -718,28 +718,56 @@ const BOLD: &str = "plate-bold";
 /// The font family of plain names that ask for a narrow face.
 const NARROW: &str = "plate-narrow";
 
+/// The narrow faces tried for [`NARROW`], in order, each with the width it
+/// is drawn at where it is a variable font. Regular weights come first.
+/// Bahnschrift leads: every Windows from 10 on has it, so everyone sees the
+/// same face, and condensed it is the narrowest (a nine-letter name at 22
+/// points: 72 points wide, 78 in Arial Narrow, 85 in its bold). Its default
+/// width is its normal one, as wide as Segoe UI Bold, so it is condensed
+/// here. Then Arial Narrow, then Arial Narrow's bold.
+const NARROW_FACES: [(&str, Option<f32>); 3] = [
+    ("bahnschrift.ttf", Some(75.0)),
+    ("ARIALN.TTF", None),
+    ("ARIALNB.TTF", None),
+];
+
+/// The system's fonts folder.
+fn fonts_dir() -> std::path::PathBuf {
+    let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    std::path::Path::new(&windows).join("Fonts")
+}
+
+/// The first of [`NARROW_FACES`] in `fonts`, at its width.
+fn narrow_face(fonts: &std::path::Path) -> Option<egui::FontData> {
+    NARROW_FACES.iter().find_map(|&(file, width)| {
+        let mut data = egui::FontData::from_owned(std::fs::read(fonts.join(file)).ok()?);
+        if let Some(width) = width {
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wdth", width)]);
+        }
+        Some(data)
+    })
+}
+
 /// Gives `context` the system's faces plates use, each with egui's own
 /// after it for letters it lacks: a bold one, Segoe UI's or else Arial's, as
-/// [`BOLD`], and a narrow one, Arial Narrow's (bold, else plain) or else
-/// Bahnschrift, as [`NARROW`]. Whether each was found. Without the bold one
-/// a bold tag is drawn plain: drawn twice a point apart, its letters smeared
-/// on a far, small plate.
+/// [`BOLD`], and a narrow one ([`NARROW_FACES`]) as [`NARROW`]. Whether each
+/// was found. Without the bold one a bold tag is drawn plain: drawn twice a
+/// point apart, its letters smeared on a far, small plate.
 fn load_faces(context: &egui::Context) -> (bool, bool) {
-    let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    let fonts = std::path::Path::new(&windows).join("Fonts");
+    let fonts = fonts_dir();
     let read = |files: &[&str]| {
         files
             .iter()
             .find_map(|file| std::fs::read(fonts.join(file)).ok())
+            .map(egui::FontData::from_owned)
     };
     let mut defs = egui::FontDefinitions::default();
     let regular = defs.families[&egui::FontFamily::Proportional].clone();
-    let mut add = |name: &str, bytes: Option<Vec<u8>>| {
-        let Some(bytes) = bytes else {
+    let mut add = |name: &str, data: Option<egui::FontData>| {
+        let Some(data) = data else {
             return false;
         };
-        defs.font_data
-            .insert(name.into(), Arc::new(egui::FontData::from_owned(bytes)));
+        defs.font_data.insert(name.into(), Arc::new(data));
         let mut family = vec![name.to_owned()];
         family.extend(regular.iter().cloned());
         defs.families
@@ -747,7 +775,7 @@ fn load_faces(context: &egui::Context) -> (bool, bool) {
         true
     };
     let bold = add(BOLD, read(&["segoeuib.ttf", "arialbd.ttf"][..]));
-    let narrow = add(NARROW, read(&["ARIALNB.TTF", "ARIALN.TTF", "bahnschrift.ttf"][..]));
+    let narrow = add(NARROW, narrow_face(&fonts));
     if bold || narrow {
         context.set_fonts(defs);
     }
@@ -1616,5 +1644,84 @@ mod tests {
         let (again, t) = drawn(&mut pictures, &[with(None, None, Voice::Quiet)], 1.0);
         assert_eq!(mesh(&again[0]).texture_id, quiet_id);
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn a_plain_name_is_lettered_as_it_asks() {
+        let mut p = plate(0.5, 0.5, "Ann", 1, 1.0);
+        p.plain = Some([255, 150, 0]);
+        p.lettering = Lettering {
+            face: Face::Narrow,
+            size: 22,
+            lower: 28,
+        };
+        let look = Look::of(&p);
+        let font = |bold, narrow| look.plain_font(1.0, bold, narrow);
+        let named = |name: &str| egui::FontFamily::Name(name.into());
+        assert_eq!(font(true, true).family, named(NARROW));
+        assert_eq!(font(true, false).family, named(BOLD), "no narrow face");
+        assert_eq!(font(false, false).family, egui::FontFamily::Proportional);
+        assert_eq!(font(true, true).size, 22.0);
+        // A card plate keeps the usual face, whatever it carries.
+        p.plain = None;
+        assert_eq!(Look::of(&p).face, Face::Regular);
+    }
+
+    #[test]
+    fn a_plain_name_moves_down_by_its_offset() {
+        let at = |plain: bool, lower: i16| {
+            let mut p = plate(0.5, 0.5, "Ann", 1, 1.0);
+            p.plain = plain.then_some([255, 255, 255]);
+            p.lettering.lower = lower;
+            layout(SCREEN, &[p], 1.0, size)[0].unwrap()
+        };
+        assert_eq!(at(true, 28).bottom() - at(true, 0).bottom(), 28.0);
+        assert_eq!(at(true, -10).bottom() - at(true, 0).bottom(), -10.0);
+        assert_eq!(at(false, 28), at(false, 0), "a card plate stays put");
+    }
+
+    #[test]
+    fn a_narrow_name_tries_regular_weights_before_the_bold_one() {
+        let at = |file: &str| NARROW_FACES.iter().position(|f| f.0 == file);
+        assert_eq!(at("bahnschrift.ttf"), Some(0));
+        assert!(at("ARIALN.TTF") < at("ARIALNB.TTF"));
+    }
+
+    /// How wide `text` is at 22 points in `data`.
+    fn width_in(data: egui::FontData, text: &str) -> f32 {
+        let context = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert("face".into(), Arc::new(data));
+        if let Some(family) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, "face".into());
+        }
+        context.set_fonts(defs);
+        let mut width = 0.0;
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let font = FontId::proportional(22.0);
+            width = ui
+                .ctx()
+                .fonts_mut(|f| f.layout(text.into(), font, Color32::WHITE, f32::INFINITY))
+                .size()
+                .x;
+        });
+        output.textures_delta.clear();
+        width
+    }
+
+    #[test]
+    fn bahnschrift_is_drawn_condensed_for_a_narrow_name() {
+        // Only where the system has it (Windows 10 and later).
+        let Ok(bytes) = std::fs::read(fonts_dir().join("bahnschrift.ttf")) else {
+            return;
+        };
+        let narrow = narrow_face(&fonts_dir()).expect("found");
+        let name = "Firstname Lastname (12)";
+        let normal = width_in(egui::FontData::from_owned(bytes), name);
+        let condensed = width_in(narrow, name);
+        assert!(
+            condensed < normal * 0.9,
+            "{condensed} is not narrower than {normal}"
+        );
     }
 }
