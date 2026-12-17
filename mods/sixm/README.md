@@ -42,6 +42,7 @@ connection is closed and leaves as usual.
 | Chat (T) | \`/w <player> <message>\` | Whisper to another player on servers with the default chat resource. |
 | F3 | Spawn menu | Spawn a car or change character. \`/ped reset\` restores yours. |
 | Unbound | Hot mic on / off | Optional in Voice chat settings or `voice hotmic on` / `voice hotmic off`. Stay in front and watch the HOT MIC mark; menus do not mute it. |
+| Unbound | Radio (hold) | Talk on a radio channel, on servers that have them. Set the key in Settings, under Controls, or with `mod sixm bind radio <key>` (`mouse5`, `capslock`). It does nothing until a server puts you on a radio channel. |
 | N (hold) | Proximity voice | Talk to players nearby. Change the key in Settings, under Controls, or with \`mod sixm bind talk <key>\` (\`mouse4\`, \`capslock\`, \`v\`). \`/voicerange whisper\|normal\|shout\` sets how far. |
 | H | Passenger seat | Get into a car as a passenger. |
 | Backtick | Player list | See who's online. |
@@ -98,6 +99,9 @@ holds the id 15 s) and joins again at load. Dying never disconnects: the player 
 - **Puppets** (`puppets.rs`).
   - Every other player becomes an obedient ped. It plays 100 ms behind the newest state, on the sender's
     clock, interpolated between the two states around that moment.
+  - A player whose states come late or seldom plays later, by their own measured delay (`peer_delay.rs`,
+    100 to 250 ms): their send interval plus room for their late states. On foot the body's pose
+    playback keeps its own room. `SIXM_PEER_DELAY=0` turns it off.
   - On foot it is steered with TASK_GO_STRAIGHT_TO_COORD, aimed ahead of where it should be and at the
     sender's pace (walk 1, run 2, sprint 3). More than 6 m off, it is put in place.
 - **Vehicles are synced by their driver.**

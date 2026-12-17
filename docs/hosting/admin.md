@@ -34,6 +34,7 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | `players` | none | Count, IDs, names and shortened public keys. |
 | `admin` | none or `list`; `add <player or fluxer:id>`; `remove <player, full public key or fluxer:id>` | Show admin count, file and online admins; grant to an online player or a Fluxer account; or revoke, including offline by key or account. |
 | `admins` | same as `admin` | Alias for all three operations. |
+| `anticheat` | none, `on`, or `off` | Show whether server-side god mode anticheat is enabled (off by default), or toggle it until restart. Admins and resource-exempt players bypass anticheat. |
 
 ### Machine-readable status
 
@@ -216,7 +217,7 @@ Stop moderation to disable these commands and other moderation tools.
 | `world` | none | Clock, rate, weather hash or local mode, and ambient state. |
 | `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
 | `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
-| `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. `off` asks the game for none; those already there stay (deleting them crashed the game; `clearing on` in a player's F9 turns it on for testing). |
+| `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. `off` asks the game for none, and in free roam the games also share none of their own; those already there stay (deleting them crashed the game; `clearing on` in a player's F9 turns it on for testing). |
 | `traffic` | `0` to `1` | Change the free roam traffic cap until restart, e.g. `traffic 0.5`. Existing cars stay until the game removes them. |
 | `people` | `0` to `1` | Change the free roam pedestrian cap until restart. `world` shows both settings. `ambient off` overrides both. |
 | `objects` | none | Show shared object IDs, kinds, models, owners and positions. |
@@ -245,7 +246,7 @@ An admin types `/god` in chat to switch god mode on or off for their own
 character, or `/god on` and `/god off`. While it is on, their character can't
 be hurt, by the world or by other players. Chat says whether it is on once
 their game confirms it. Only admins can use it: the server checks, not the
-game. It goes off when the admin leaves, when they are no longer an admin
+game. Admins also bypass server-side god mode anticheat. It goes off when the admin leaves, when they are no longer an admin
 (within a second of `admin remove`) and when the `god` resource stops. Stop
 `god` to turn the command off for everyone. A game too old for it says to
 update SixM.
@@ -256,6 +257,7 @@ update SixM.
 | --- | --- | --- |
 | `db` | list, backup, restore, import, export | Local stdin only. See [database commands and precautions](../modding/database.md#local-owner-console-only). |
 | `resources` | none | Show discovered resources and status; running entries include version and memory. |
+| `downloads` | none | Running [resource downloads](stream-files.md): shortened player keys and files. |
 | `refresh` | none | Scan and list names only. Does not reload scripts. |
 | `start` | resource name | Start unless already running. |
 | `restart` | resource name | Load again, or start if stopped. Without a name it restarts the server (above). |

@@ -41,6 +41,10 @@ struct Lane {
     cut: Option<Instant>,
     last: Option<(Instant, Option<u32>)>,
     reserve: f64,
+    /// The reserve before gaps between poses that showed nothing new grew
+    /// it (a server sends a still player's 4-5 times a second): taken
+    /// back when they move again, not let go of over ten seconds.
+    before_still: Option<f64>,
     mix: Option<(Instant, f32)>,
     faded: Option<Instant>,
     flow: Flow,
@@ -159,6 +163,68 @@ fn reserve_after_burst() {
     assert!(v > 145. && v <= 162.);
     assert_eq!(reserve(100., 400.), 245.);
 }
+// Whether pose `b` shows what `a` did: the same rig, mask, placed bones and
+// clips, each rotation within two steps of the server's compact codec, each
+// placement within 2 mm, the playback stamp left out.
+fn unchanged(a: &[u8], b: &[u8]) -> bool {
+    let (Some(start), Some((_, n, _, body))) = (slots_start(b), unwire(b)) else { return false };
+    if a.len() != b.len() || a.get(..start) != b.get(..start) {
+        return false;
+    }
+    let count = body[..n.div_ceil(8)].iter().map(|m| m.count_ones() as usize).sum::<usize>();
+    let end = start + 6 * count;
+    let (Some(x), Some(y)) = (a.get(start..end), b.get(start..end)) else { return false };
+    // As turns, not bytes: where two parts of a rotation are about as large,
+    // which one the codec leaves out flips between poses of one rotation.
+    let turns = x.chunks_exact(6).zip(y.chunks_exact(6)).all(|(p, q)| near_turns(p, q));
+    let (x, y) = (&a[end..], &b[end..]);
+    let Some(&places) = y.first() else { return false };
+    let size = 1 + 8 * usize::from(places);
+    turns
+        && x.first() == y.first()
+        && y.len() >= size
+        && x[1..size].chunks_exact(8).zip(y[1..size].chunks_exact(8)).all(|(p, q)| {
+            let v = |e: &[u8], k: usize| i32::from(i16::from_le_bytes([e[2 + 2 * k], e[3 + 2 * k]]));
+            p[..2] == q[..2] && (0..3).all(|k| (v(p, k) - v(q, k)).abs() <= 2)
+        })
+        && x[size..] == y[size..]
+}
+/// A coded rotation (pose.rs `pack_quat`) as a turn, in f64: its bit 47,
+/// the playback stamp's, is not read.
+fn as_turn(q: &[u8]) -> [f64; 4] {
+    let mut w = [0; 8];
+    w[..6].copy_from_slice(&q[..6]);
+    let bits = u64::from_le_bytes(w);
+    let big = (bits & 3) as usize;
+    let mut r = [0.0; 4];
+    let mut sum = 0.0;
+    for (k, i) in (0..4).filter(|&i| i != big).enumerate() {
+        let v = (((bits >> (2 + 15 * k)) & 32767) as f64 / 16383.0 - 1.0) / std::f64::consts::SQRT_2;
+        r[i] = v;
+        sum += v * v;
+    }
+    r[big] = (1.0 - sum).max(0.0).sqrt();
+    r
+}
+/// Within two steps of the compact codec (64 of a part's 15 bits), as turns.
+fn near_turns(x: &[u8], y: &[u8]) -> bool {
+    let (p, q) = (as_turn(x), as_turn(y));
+    let dot = (0..4).map(|k| p[k] * q[k]).sum::<f64>().abs().min(1.0);
+    let step = 64.0 / 16383.0 / std::f64::consts::SQRT_2;
+    1.0 - dot * dot <= step * step
+}
+#[test]
+fn a_rotation_is_the_same_whichever_part_the_codec_left_out() {
+    // One turn, its two largest parts as large: coded leaving out either.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let (a, b) = (super::pack_quat([half, half + 1e-5, 0.0, 0.0]), super::pack_quat([half + 1e-5, half, 0.0, 0.0]));
+    assert_ne!(a[0] & 3, b[0] & 3, "the codec named different parts");
+    assert!(near_turns(&a, &b));
+    // A turn a degree off is not the same.
+    let c = super::pack_quat([0.0, 0.0, (0.5f32).to_radians().sin(), (0.5f32).to_radians().cos()]);
+    let d = super::pack_quat([0.0, 0.0, 0.0, 1.0]);
+    assert!(!near_turns(&c, &d));
+}
 fn advance(prev: f64, dt: f64, goal: f64) -> f64 {
     if dt > 350. || (goal - prev - dt).abs() > 500. {
         goal
@@ -201,7 +267,9 @@ pub(crate) fn cursor(
     if let Some(c) = cut {
         l.cut = Some(l.cut.map_or(c, |v| v.max(c)));
     }
+    let mut previous: Option<&[u8]> = None;
     for (_, packet, at) in q.iter() {
+        let earlier = previous.replace(packet);
         if l.last.is_some_and(|(p, _)| p >= *at) {
             continue;
         }
@@ -223,11 +291,23 @@ pub(crate) fn cursor(
                 l.cut = Some(l.cut.map_or(*at, |v| v.max(*at)));
             }
             // Peak arrival gap with slow release includes thinning and lost packets.
+            let was = l.reserve;
             l.reserve = if npc {
                 (l.reserve - 2.).max(gap + 22.).clamp(100., 245.)
             } else {
                 reserve(l.reserve, gap)
             };
+            // A still body needs the room while still; moving again, the
+            // reserve it had before (crate::idle on the server).
+            if !npc {
+                if earlier.is_some_and(|e| unchanged(e, packet)) {
+                    if l.reserve > was {
+                        l.before_still.get_or_insert(was);
+                    }
+                } else if let Some(r) = l.before_still.take() {
+                    l.reserve = l.reserve.min(reserve(r, gap));
+                }
+            }
         } else {
             l.reserve = if npc { 145. } else { 110. };
         }
@@ -354,6 +434,55 @@ pub(super) fn pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn body(turn: f32) -> Vec<u8> {
+        let mut body = vec![255; 6];
+        for _ in 0..48 {
+            body.extend(pack_quat([turn, 0., 0., 1.]));
+        }
+        body.push(2);
+        for n in 0..2u16 {
+            body.extend(n.to_le_bytes());
+            body.extend([0; 6]);
+        }
+        body
+    }
+    #[test]
+    fn the_reserve_a_still_body_grew_goes_when_it_moves() {
+        let mut view = View::default();
+        let start = Instant::now();
+        let mut q = std::collections::VecDeque::new();
+        let mut reserves = Vec::new();
+        // Moving 45 ms apart, still 225 ms apart (a server's heartbeat), then moving.
+        let mut ms = 0u32;
+        for (n, still) in (0..60).map(|n| (n, (20..40).contains(&n))) {
+            ms += if still { 225 } else { 45 };
+            // Still: as the last moving one showed (what the server holds back).
+            let turn = 0.1 + if still { 19 } else { n } as f32 * 0.01;
+            let mut p = wire(1, 48, 1, &body(turn));
+            stamp(&mut p, ms);
+            let at = start + Duration::from_millis(ms.into());
+            q.push_back((n, Arc::<[u8]>::from(p), at));
+            if q.len() > 12 {
+                q.pop_front();
+            }
+            view.pose_windows.insert((false, 9413), Arc::new(q.clone()));
+            cursor(&view, false, 9413, at, f64::from(ms), false, None).unwrap();
+            reserves.push(LANES.lock().unwrap_or_else(|e| e.into_inner()).get(&(false, 9413)).unwrap().reserve);
+        }
+        reset(false, 9413);
+        assert!(reserves[19] < 125., "{}", reserves[19]);
+        // Room for the heartbeat while still ...
+        assert!(reserves[39] >= 245., "{}", reserves[39]);
+        // ... and back as it was at the first movement, not ten seconds on.
+        assert!(reserves[40] < 125., "{}", reserves[40]);
+        assert!(reserves[59] < 125., "{}", reserves[59]);
+        // Only the stamp left out.
+        assert!(!unchanged(&wire(1, 48, 1, &body(0.1)), &wire(1, 48, 1, &body(0.2))));
+        let mut a = wire(1, 48, 1, &body(0.1));
+        let b = a.clone();
+        stamp(&mut a, 777);
+        assert!(unchanged(&a, &b));
+    }
     #[test]
     fn bunched_samples_use_sender_time() {
         let mut view = View::default();

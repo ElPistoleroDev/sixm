@@ -108,12 +108,15 @@ impl Backend for Native<'_> {
             let _ = self.0.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
         }
         let _ = crate::playerblips::label(self.0, h, &blip.label);
+        // An empty world takes the game's icons off; a script's stays.
+        crate::markers::keep(h, true);
         Some(h)
     }
     fn exists(&self, handle: i32) -> bool {
         self.0.call(n::DOES_BLIP_EXIST, &Args::new().int(handle)).is_some_and(|r| r.bool())
     }
     fn remove(&mut self, mut handle: i32) {
+        crate::markers::keep(handle, false);
         if self.exists(handle) {
             // The title dereferences and clears a writable 32-bit handle.
             let _ = self.0.call(n::REMOVE_BLIP, &Args::new().ptr(&mut handle));

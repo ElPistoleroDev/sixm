@@ -2,7 +2,9 @@
 //! the pink bar down its left, the name, and the player's number in a pink
 //! badge. An admin's tag, where the server gives one, goes before the name
 //! in its colour. Farther plates are smaller and fainter, and never cover a
-//! nearer one.
+//! nearer one. A script's text in the world (`label.set`) is a plate too,
+//! the same card without the number: it shares the pictures and the
+//! layout, and comes after the names in the list.
 //!
 //! Each plate is drawn once into a picture of its own ([`Pictures`]): laid
 //! out and turned into triangles by an egui of its own, whose font texture
@@ -48,6 +50,10 @@ pub struct Plate {
     pub plain: Option<[u8; 3]>,
     /// A plain name's face, size and place; the usual ones by default.
     pub lettering: Lettering,
+    /// A script's label: `name` is its text, and there is no number, bars
+    /// or voice.
+    pub label: bool,
+    pub label_colour: Option<[u8; 3]>,
 }
 
 /// How a plain name ([`Plate::plain`]) is lettered and where it sits.
@@ -161,6 +167,8 @@ struct Look {
     /// A plain name's face and size (its place is no part of the picture).
     face: Face,
     size: u8,
+    label: bool,
+    label_colour: Option<[u8; 3]>,
 }
 
 impl Look {
@@ -175,6 +183,8 @@ impl Look {
             plain: p.plain,
             face: if plain { p.lettering.face } else { Face::Regular },
             size: if plain { p.lettering.size } else { 0 },
+            label: p.label,
+            label_colour: p.label_colour,
         }
     }
     /// A plain name's letters at scale `s`, in the faces the system has.
@@ -212,6 +222,16 @@ fn measure(s: f32, name: f32, number: f32, icon: bool) -> (egui::Vec2, f32) {
             NAME * s + 2.0 * 6.0 * s,
         ),
         badge,
+    )
+}
+
+/// A label's card size from its text's width at scale `s`: the plate's
+/// without the badge.
+fn measure_label(s: f32, text: f32) -> egui::Vec2 {
+    let pad = 8.0 * s;
+    vec2(
+        4.0 * s + pad + text + pad + 4.0 * s,
+        NAME * s + 2.0 * 6.0 * s,
     )
 }
 
@@ -462,7 +482,7 @@ fn shapes(
         egui::Align2::LEFT_CENTER,
         look.name.clone(),
         FontId::proportional(NAME * s),
-        Color32::from_gray(240),
+        look.label_colour.map_or(Color32::from_gray(240), |[r, g, b]| Color32::from_rgb(r, g, b)),
     ));
     // The voice icon after the name, drawn on a 24-unit square.
     let icon = Rect::from_min_size(
@@ -515,6 +535,9 @@ fn shapes(
                 pen(grey),
             ));
         }
+    }
+    if look.label {
+        return out;
     }
     let badge = Rect::from_min_max(
         egui::pos2(card.right() - 4.0 * s - badge_width, card.top() + 4.0 * s),
@@ -895,7 +918,11 @@ impl Pictures {
                     let card = letters + egui::Vec2::splat(2.0 * EDGE * s);
                     (card, plain_shapes(look, card, color, name_font, layout))
                 } else {
-                    let (card, badge) = measure(s, tag + name, number, look.voice != Voice::Quiet);
+                    let (card, badge) = if look.label {
+                        (measure_label(s, tag + name), 0.0)
+                    } else {
+                        measure(s, tag + name, number, look.voice != Voice::Quiet)
+                    };
                     let shapes = shapes(look, card, tag, name, badge, tag_font, layout);
                     (card, shapes)
                 };
@@ -967,6 +994,8 @@ mod tests {
             tag: None,
             plain: None,
             lettering: Lettering::default(),
+            label: false,
+            label_colour: None,
         }
     }
 
@@ -1616,5 +1645,75 @@ mod tests {
         let (again, t) = drawn(&mut pictures, &[with(None, None, Voice::Quiet)], 1.0);
         assert_eq!(mesh(&again[0]).texture_id, quiet_id);
         assert!(t.is_empty());
+    }
+
+    /// A script's label with `text` at the point (`x`, `y`).
+    fn label(x: f32, y: f32, text: &str, scale: f32) -> Plate {
+        Plate {
+            label: true,
+            ..plate(x, y, text, 0, scale)
+        }
+    }
+
+    #[test]
+    fn a_label_is_a_plate_without_a_number_and_its_picture_is_kept() {
+        let mut pictures = Pictures::default();
+        let name = plate(0.3, 0.5, "Door", 5, 1.0);
+        let text = label(0.7, 0.5, "Door", 1.0);
+        let (squares, textures) = drawn(&mut pictures, &[name.clone(), text.clone()], 1.0);
+        assert_eq!(squares.len(), 2, "both are drawn");
+        assert_eq!(textures.set.len(), 2, "a picture each, in the one cache");
+        let card = |p: &Plate| pictures.kept[&Look::of(p)].card;
+        assert!(
+            card(&text).x < card(&name).x - 10.0,
+            "no badge: {:?} {:?}",
+            card(&text),
+            card(&name)
+        );
+        // Next frame, moved: nothing is made again.
+        let moved = label(0.6, 0.4, "Door", 1.0);
+        let (squares, textures) = drawn(&mut pictures, &[name, moved], 1.0);
+        assert_eq!(squares.len(), 2);
+        assert!(textures.is_empty(), "the text is not rasterised again");
+    }
+
+    #[test]
+    fn a_label_has_no_badge_pink_in_its_picture() {
+        let mut pictures = Pictures::default();
+        let text = label(0.3, 0.5, "Door", 1.0);
+        let name = plate(0.7, 0.5, "Door", 7, 1.0);
+        let (_, textures) = drawn(&mut pictures, &[text.clone(), name.clone()], 1.0);
+        // The badge's pink letters sit at the right end of a name plate.
+        let pink = |p: &Plate| {
+            let image = &textures.set[&pictures.kept[&Look::of(p)].texture];
+            let [w, h] = image.resolution();
+            (w * 3 / 4..w)
+                .flat_map(|x| (0..h).map(move |y| (x, y)))
+                .map(|(x, y)| texel(image, x, y))
+                .filter(|c| c.r() > 150 && c.g() < 120)
+                .count()
+        };
+        assert!(pink(&name) > 3, "the control has its badge");
+        assert_eq!(pink(&text), 0);
+    }
+
+    #[test]
+    fn names_are_placed_first_and_a_label_that_would_cover_one_is_left_out() {
+        let mut pictures = Pictures::default();
+        let name = plate(0.5, 0.5, "Ann", 7, 1.0);
+        // Nearer by its place in the list than nothing: the names go first.
+        let over = label(0.5, 0.5, "Press E", 1.0);
+        let apart = label(0.5, 0.9, "Shop", 1.0);
+        let (squares, _) = drawn(&mut pictures, &[name.clone(), over, apart.clone()], 1.0);
+        assert_eq!(squares.len(), 2);
+        // Farthest first: the label apart, then the name over it.
+        assert_eq!(
+            mesh(&squares[0]).texture_id,
+            pictures.kept[&Look::of(&apart)].texture
+        );
+        assert_eq!(
+            mesh(&squares[1]).texture_id,
+            pictures.kept[&Look::of(&name)].texture
+        );
     }
 }

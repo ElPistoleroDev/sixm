@@ -53,10 +53,10 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
   - default: everyone within `range` metres (default 30) of the talker;
   - at most 8 talkers per listener (the nearest), to bound bandwidth;
   - built: `voice.join` / `voice.leave` channels (a member hears the others in
-    their zone at any distance; the nearest-8 limit still applies);
-  - built: `voice.listen` (on a channel to hear it only) and `voice.radio`
-    (the channel a player's own radio key talks on while held, a push-to-talk
-    beside the normal talk key; the client says when it holds that key);
+    their zone at any distance; the nearest-8 limit still applies), as `"talk"`,
+    `"radio"` (the channel hears the member only while the Radio key is held:
+    its frames go under their own datagram tag, switched on by a capability bit
+    both sides offer) or `"listen"`;
   - a resource can override it, like FiveM's voice resources:
     - `voice.set_range(id, metres)` (whisper, normal, shout);
     - `voice.set_targets(id, {ids...} | nil)` for radios and calls: those
@@ -85,6 +85,9 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
   talking puppet's head once 3D text over peds is in.
 - Client scripts get `voice.talking(id)` and `voice_start` / `voice_stop`, so a
   resource can draw its own.
+- Built: every client script gets `voice.radio_held()`: true while this player's
+  frames go out as radio (the Radio key held, armed by the server, voice on, no
+  menu over it). A read only; it cannot open the microphone.
 
 ## Privacy
 - Off until the player turns it on; the mic opens only then.

@@ -69,7 +69,27 @@ pub struct Engine {
     settings: Arc<Settings>,
 }
 impl Engine {
-    pub fn new(root: PathBuf, settings: Settings) -> Self {
+    pub fn new(root: PathBuf, mut settings: Settings) -> Self {
+        if settings.enabled && let Some(url) = &settings.url {
+            match pg::Postgres::new(url, settings.ca.as_deref()) {
+                Ok(backend) => {
+                    // The owner backs PostgreSQL up with its own tools.
+                    settings.daily_backup = false;
+                    return Self::with(Arc::new(backend), root, settings);
+                }
+                // Never SQLite instead: the players' data would seem gone.
+                Err(e) => {
+                    eprintln!("database disabled: {e}");
+                    settings.enabled = false;
+                }
+            }
+        }
+        let backend = Arc::new(store::Sqlite::new(root.clone()));
+        Self::with(backend, root, settings)
+    }
+    /// The requests of scripts go to `backend`. Owner jobs and the daily
+    /// backup work on the SQLite files under `root`.
+    fn with(backend: Arc<dyn store::Backend>, root: PathBuf, settings: Settings) -> Self {
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let settings = Arc::new(settings);
         let mut tx = vec![];
@@ -117,10 +137,11 @@ impl Engine {
             tx.push(lane);
             let config = settings.clone();
             let root = root.clone();
+            let backend = backend.clone();
             let count = pending.clone();
             std::thread::spawn(move || {
                 let mut quarantined = std::collections::HashSet::<String>::new();
-                let mut pool = BTreeMap::<String, (Instant, Connection)>::new();
+                let mut pool = store::Pool::new();
                 let mut imports = owner::Imports::default();
                 while let Ok(work) = rx.recv() {
                     match work {
@@ -150,18 +171,14 @@ impl Engine {
                                         {
                                             pool.remove(&old);
                                         }
-                                        open(&root, &config, &ticket)?
+                                        backend.open(&config, &ticket)?
                                     };
-                                    let answer = perform(&mut db, &config, &ticket);
-                                    if answer.is_ok() && db.is_autocommit() {
+                                    let answer = db.perform(&config, &ticket);
+                                    if answer.is_ok() && db.idle() {
                                         pool.insert(ticket.file.clone(), (Instant::now(), db));
                                     } else {
-                                        let _ = db.progress_handler(0, None::<fn() -> bool>);
-                                        let _ = db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
-                                        if !db.is_autocommit() {
-                                            let _ = db.execute_batch("ROLLBACK");
-                                        }
                                         // Drop even after a successful rollback; never reuse uncertain state.
+                                        db.abandon();
                                     }
                                     answer
                                 })()

@@ -7,6 +7,7 @@
 
 pub mod browser;
 pub mod console;
+pub mod fade;
 pub mod list;
 pub mod panels;
 pub mod plates;
@@ -82,6 +83,8 @@ struct Ui {
     pictures: plates::Pictures,
     /// The race's numbers in the game's look (`race.hud`).
     race_hud: Option<race_hud::RaceHud>,
+    /// How dark the screen is from `screen.fade`, 0 to 1; set each tick.
+    fade: f32,
     /// Captured NUI pages' textures, by page: the image's serial and its texture.
     nui: std::collections::BTreeMap<String, (u64, egui::TextureHandle)>,
 }
@@ -153,6 +156,7 @@ pub fn start(m: &Mod) {
                 plates_alone: false,
                 pictures: plates::Pictures::default(),
                 race_hud: None,
+                fade: 0.0,
                 nui: Default::default(),
             });
             m.log("ui: the game's frames are hooked for egui");
@@ -275,6 +279,20 @@ pub fn show_race_hud(m: &Mod, hud: Option<race_hud::RaceHud>) -> bool {
     !shown
 }
 
+/// Whether a fade can be drawn: egui is in use and has not failed. (A call
+/// before the first frame is seen still counts: it is drawn from then on.)
+pub fn can_fade() -> bool {
+    ui().is_some() && sixm_egui::status().error.is_none()
+}
+
+/// How dark the screen is from `screen.fade` from the next frame on, 0 clear
+/// to 1 black. Set again each tick; 0 once nothing holds a fade.
+pub fn set_fade(alpha: f32) {
+    if let Some(u) = ui().as_mut() {
+        u.fade = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
+    }
+}
+
 pub fn hide_panel(surface: larp_mod_api::Surface) {
     if let Some(u) = ui().as_mut() {
         u.panels[surface as usize] = None;
@@ -390,6 +408,7 @@ pub fn end_tick(m: &Mod) {
                 || !u.toasts.is_empty()
                 || u.race_hud.is_some()
                 || crate::world_marks::any()
+                || u.fade > 0.0
                 || crate::nui_frames::any(),
             !u.plates().is_empty(),
             u.plates_alone && !u.plates_new,
@@ -685,6 +704,12 @@ pub fn command(m: &Mod, what: Option<&str>, value: Option<&str>) -> Result<Strin
     }
 }
 
+/// The clipboard's text as one line, for a script's box (see
+/// `resources::with_paste`). None when it holds no text or is in use.
+pub(crate) fn clipboard() -> Option<String> {
+    mouse::clipboard()
+}
+
 /// Text from the clipboard as one line: up to its end (a zero), line breaks
 /// and tabs as spaces, nothing else that can't be seen.
 fn one_line(wide: &[u16]) -> String {
@@ -970,6 +995,10 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     let dir = m.data_dir();
     #[cfg(windows)]
     let badge = crate::voice::badge();
+    let whole = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
+    );
     let shots = crate::nui_frames::all();
     u.nui
         .retain(|name, _| shots.iter().any(|shot| shot.0 == *name));
@@ -1000,6 +1029,9 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         })
         .collect();
     let output = context.run_ui(raw, |ui| {
+        // First, so everything else is drawn over it: a menu or the console
+        // stays readable on a black screen.
+        fade::paint(ui, whole, u.fade);
         // Captured NUI pages lie under everything egui draws.
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Background,
@@ -1084,10 +1116,6 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     // would lie over its text.
     if !screen {
         let list = if u.plates_fresh() { &u.plates[..] } else { &[] };
-        let whole = egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
-        );
         let began = std::time::Instant::now();
         let (names, theirs) = u.pictures.squares(list, whole, points);
         primitives.splice(0..0, names);

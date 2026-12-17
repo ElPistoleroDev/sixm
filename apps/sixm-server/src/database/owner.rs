@@ -39,6 +39,9 @@ impl Engine {
             if !config.enabled || closing.load(Ordering::Acquire) {
                 return "database unavailable".into();
             }
+            if config.url.is_some() {
+                return "not with PostgreSQL: use its own tools (psql, pg_dump, pg_restore)".into();
+            }
             let w: Vec<_> = line.split_whitespace().collect();
             let (file,arg)=match w.as_slice(){
                 ["db","list"|"backup"] => (None,""),
@@ -305,7 +308,7 @@ impl Job {
         i: usize,
         root: &Path,
         cfg: &Settings,
-        pool: &mut BTreeMap<String, (Instant, Connection)>,
+        pool: &mut store::Pool,
         bad: &mut std::collections::HashSet<String>,
         imports: &mut Imports,
         gates: &maintenance::Gates,

@@ -3377,9 +3377,11 @@ pub mod pad {
     pub fn disable_all_control_actions(m: &Mod, control: i32) -> Option<()> {
         m.call(crate::natives::pad::DISABLE_ALL_CONTROL_ACTIONS, &Args::new().int(control)).map(|_| ())
     }
-    /// `void DISABLE_CONTROL_ACTION(int p0, int p1, bool p2)`
-    pub fn disable_control_action(m: &Mod, p0: i32, p1: i32, p2: bool) -> Option<()> {
-        m.call(crate::natives::pad::DISABLE_CONTROL_ACTION, &Args::new().int(p0).int(p1).bool(p2)).map(|_| ())
+    /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn disable_control_action(m: &Mod, control: i32, action: i32, disablerelatedactions: bool) -> Option<()> {
+        m.call(crate::natives::pad::DISABLE_CONTROL_ACTION, &Args::new().int(control).int(action).bool(disablerelatedactions)).map(|_| ())
     }
     /// `void ENABLE_CONTROL_ACTION(int p0, int p1, Any p2)`
     pub fn enable_control_action(m: &Mod, p0: i32, p1: i32, p2: u64) -> Option<()> {
@@ -6909,9 +6911,9 @@ pub mod vehicle {
     pub fn is_vehicle_window_intact(m: &Mod, p0: Guid, p1: i32) -> Option<bool> {
         m.call(crate::natives::vehicle::IS_VEHICLE_WINDOW_INTACT, &Args::new().guid(p0).int(p1)).map(|r| r.bool())
     }
-    /// `void MODIFY_VEHICLE_TOP_SPEED(Vehicle p0, float p1)`
-    pub fn modify_vehicle_top_speed(m: &Mod, p0: Guid, p1: f32) -> Option<()> {
-        m.call(crate::natives::vehicle::MODIFY_VEHICLE_TOP_SPEED, &Args::new().guid(p0).float(p1)).map(|_| ())
+    /// `void MODIFY_VEHICLE_TOP_SPEED(Vehicle vehicle, float percent)`
+    pub fn modify_vehicle_top_speed(m: &Mod, vehicle: Guid, percent: f32) -> Option<()> {
+        m.call(crate::natives::vehicle::MODIFY_VEHICLE_TOP_SPEED, &Args::new().guid(vehicle).float(percent)).map(|_| ())
     }
     /// `void REMOVE_VEHICLE_ASSET(Any p0)`
     pub fn remove_vehicle_asset(m: &Mod, p0: u64) -> Option<()> {
@@ -7344,8 +7346,6 @@ pub mod vehicle {
         m.call(crate::natives::vehicle::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS, &Args::new().guid(vehicle)).map(|_| ())
     }
     /// `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)`
-    ///
-    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn apply_vehicle_preset_by_hash(m: &Mod, vehicle: Guid, preset: u32) -> Option<()> {
         m.call(crate::natives::vehicle::_APPLY_VEHICLE_PRESET_BY_HASH, &Args::new().guid(vehicle).uint(preset)).map(|_| ())
     }
@@ -7370,6 +7370,28 @@ pub mod vehicle {
     /// `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)`
     pub fn set_emergency_vehicle_siren_state(m: &Mod, vehicle: Guid, state: i32, p2: i32, p3: i32) -> Option<()> {
         m.call(crate::natives::vehicle::_SET_EMERGENCY_VEHICLE_SIREN_STATE, &Args::new().guid(vehicle).int(state).int(p2).int(p3)).map(|_| ())
+    }
+    /// `void SET_VEHICLE_CHEAT_POWER_INCREASE(Vehicle vehicle, float value)`
+    pub fn set_vehicle_cheat_power_increase(m: &Mod, vehicle: Guid, value: f32) -> Option<()> {
+        m.call(crate::natives::vehicle::SET_VEHICLE_CHEAT_POWER_INCREASE, &Args::new().guid(vehicle).float(value)).map(|_| ())
+    }
+    /// `bool _VEHICLE_IS_KEY_LOCKED(Vehicle vehicle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn vehicle_is_key_locked(m: &Mod, vehicle: Guid) -> Option<bool> {
+        m.call(crate::natives::vehicle::_VEHICLE_IS_KEY_LOCKED, &Args::new().guid(vehicle)).map(|r| r.bool())
+    }
+    /// `void _SET_VEHICLE_NEEDS_KEYS(Vehicle vehicle, bool toggle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_vehicle_needs_keys(m: &Mod, vehicle: Guid, toggle: bool) -> Option<()> {
+        m.call(crate::natives::vehicle::_SET_VEHICLE_NEEDS_KEYS, &Args::new().guid(vehicle).bool(toggle)).map(|_| ())
+    }
+    /// `void _SET_VEHICLE_NEVER_UNLOCKS(Vehicle vehicle, bool toggle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_vehicle_never_unlocks(m: &Mod, vehicle: Guid, toggle: bool) -> Option<()> {
+        m.call(crate::natives::vehicle::_SET_VEHICLE_NEVER_UNLOCKS, &Args::new().guid(vehicle).bool(toggle)).map(|_| ())
     }
 }
 
@@ -7807,6 +7829,8 @@ pub mod draw {
         m.call(crate::natives::draw::DISABLE_ALL_CONTROL_ACTIONS, &Args::new().int(control)).map(|_| ())
     }
     /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn disable_control_action(m: &Mod, control: i32, action: i32, disablerelatedactions: bool) -> Option<()> {
         m.call(crate::natives::draw::DISABLE_CONTROL_ACTION, &Args::new().int(control).int(action).bool(disablerelatedactions)).map(|_| ())
     }

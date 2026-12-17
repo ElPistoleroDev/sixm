@@ -58,6 +58,14 @@ in **F9**, or with the settings entry in the **F8** menu.
 | `/race` | `[join, leave, list or status]`; admins also `new, edit, cp, undo, car, time, weather, save, delete, start, end` | Join a car race, or define one. See [races](#races). |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests (admins don't wait). |
+| `/crew` | `create <name>`, `invite <id>`, `join <name>`, `leave` or `kick <id>` | Crews: crew-mates can't hurt each other and see each other on the map. |
+| `/c` | `<text>` | Talk to your crew. |
+| `/turf` | admins also `add <metres> <name>`, `remove <name>` | Who holds which turf. A crew takes one by holding it 60 s. |
+| `/sprint` | `[join or leave]` | A quick race from where you stand to your map marker (0.4-8 km). Players near you can join for 30 s. |
+| `/passive` | `[on/off]` | You can't hurt players and they can't hurt you. Goes on after 10 s; refused within 60 s of hitting a player. Off at once. |
+| `/safezone` | `add <metres> <name>`, `remove <name>` or `list` | **Admin:** zones around where you stand where no player can hurt another, marked on everyone's map. |
+| `/pvp` | `[on/off]` | **Admin:** whether players can hurt each other on this server. |
+| `/event` | admins also `on/off`, `now [race/meet/bounty]`, `every <minutes>`, `spot add/remove/list` | What event is on and when the next comes: races, car meets and bounties, marked on the map. Off until an admin turns them on. |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
 | `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |
@@ -74,7 +82,14 @@ in **F9**, or with the settings entry in the **F8** menu.
 ## F9: everyday use
 
 The [SixM console](../../mods/sixm/src/lib.rs) is local. None of its
-built-ins needs a server admin role. Commands that use a session, resource,
+built-ins needs a server admin role, unless the server keeps a family of its
+tools for its admins or turns it off (`[console]` in
+[server.toml](../hosting/server-toml.md#the-consoles-tools)): cars (`car`,
+`share`, `directcars`, `drop`), people (`spawn`, `clone`, `walker`, `find`,
+`walk`, `stop`, `obey`, `health`, `del`), moves (SixM's own `tp`,
+`spawnpoint`), code (`eval`, `execute`, `nui press`) and tests (`loopback`,
+`fakelook`, `marker`, `notice`). The console then says so in one line.
+Commands that use a session, resource,
 game character or runner feature need it available. Server rules still
 apply, including permissions on commands sent through `execute`.
 
@@ -85,6 +100,7 @@ apply, including permissions on commands sent through `execute`.
 | `name` | `[new name]` | Show or save the name for next connection. `name unnamed` reopens setup; close F9. |
 | `menu` | `[open/close/classic/enter/switch]` | Toggle browser, open or close it, open classic view, choose the highlighted entry or confirm its mode switch. |
 | `site` | `[url]` | Show or set the server list source. Use a trusted HTTPS list. |
+| `streams` | `[download CODE/without CODE/cancel]` | Show what the server offers to download, with size, speed and time left; allow it, refuse it or stop it. Use the code shown. |
 | `servers` | none | Fetch or show the numbered list. |
 | `join` | `number` or `host:port fingerprint` | Join by list number or with a trusted 64-hex-digit server fingerprint. |
 | `connect` | `invite` or `host[:port]` | Connect directly. |
@@ -92,7 +108,7 @@ apply, including permissions on commands sent through `execute`.
 | `discord` | `on` or `off` | Shows SixM on your Discord profile, or stops. On unless you turn it off. |
 | `disconnect` | none | Leave and clear the remembered server. |
 | `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
-| `save` | `[new/own/keep]` | Check which save free roam uses. The next time free roam loads, `new` starts it afresh and `own` starts it from a copy of your story. `keep` undoes either before then. |
+| `save` | `[new/own]` | Check which save free roam started from. It starts afresh from the save SixM brings every time it loads, and keeps nothing it saves. `own` starts it from a copy of your story instead, each time; `new` goes back to the save SixM brings. |
 | `players` | none | Show your session and visible players, including round trips when measured. |
 | `peoplestate` | none | Show the game's counts of people and of requests that wait, for a report about invisible players. |
 | `pause` | `[status/trace]` | Show whether the world keeps running behind the pause menu, the game's pause tokens and clock, or the last calls for a pause token (`trace`), for reports about pausing. |
@@ -143,15 +159,22 @@ commands you don't understand.
 | `paint` | `[#player]` or `@object` | Read vehicle paint slots if supported. Defaults to your current vehicle. |
 | `paintitems` | none | For testing: writes every paint item in this game's catalog, with its slot (primary, secondary, tertiary, trim) and the catalog's colour, to `paint-items.tsv` in SixM's data folder, and says how many each slot has. Reads only; nothing is painted. |
 | `npcs` | none | Report shared population state. |
+| `traffic` | none | The game's vehicles by distance (under 100 m, 100-250 m, beyond), how many are empty and moving, the drivers' population types, and ghost cars taken away. |
+| `ghosts` | `[off]` | Take away empty cars that keep moving near you (ghost cars); `off` stops it. On by default. |
+| `handover` | `[off]` | People your game drops while another player still sees them go on in that player's game; `off` removes them for everyone instead. On by default. |
 | `peds` | none | Inspect pedestrian handling. |
 | `riders` | none | Inspect NPC riders. |
 | `boats` | none | Show boat diagnostics. |
 | `fight` | `falls on`, `falls off`, `react on`, `react off`, `pair on` or `pair off` | `falls`: whether a blow from another player can knock you over (on at first). The others are for tests: how reactions to a hit end, and labels for a two-player fight check. |
 | `fights` | none | Show combat state. |
+| `pvplog` | `[on/off]` | For developers: a log of how other players' movement, shots and blows arrive and are shown on your screen, next to your own, for work on how fights look. `on` starts it and keeps it on over restarts; `off` stops it; without a word it says whether it is on. It writes `sixm-pvp-<time>.txt` in `%LOCALAPPDATA%\larp\logs` on your computer and sends nothing: positions, weapons and health of you and of the players your game is sent, by player number: no names and no chat. `python tools/pvplog.py <file>` sums one up. |
 | `damage` | none | Show damage diagnostics. |
 | `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
 | `outfit` | `[numeric-player-id]` | Inspect clothing data and the key of the model's look (`preset`), not change clothes. |
 | `blips` | none | Report player and race marker state, and the game's own map icons the server keeps off the map. Doesn't toggle anything. |
+| `doorprobe` | `[metres]` | Lists nearby registered doors on the supported title build. Defaults to 50 metres and accepts 1?250. |
+| `dooropen` | `[ratio]` | Tests the nearest unlocked registered door in empty-world Free Roam. Ratio defaults to 1 and accepts -1 to 1. |
+| `iplnear` | `[metres]` | Lists IPL hashes near the player by cached chunk bounds. Defaults to 100 metres and accepts 1?500. |
 | `blipstyle` | `<style>[:<sprite>] ...`, `clear`, `remove <handle> ...`, `list [n]`, `dump <handle>` | For testing: make blips of a style (a name or `0x` hash, with a sprite after a colon) ahead of you, or list the game's blips nearest you with their style and sprite. |
 | `mapicons` | `[n]` | For testing: every blip on the map now, in groups by why it is there (taken off, kept, or not from the game's map data) and by sprite and style, the biggest `n` groups first (30 if not given; all go to the log). Shows which of the game's icons `map.hide_icons("all")` leaves and why. |
 | `listmenu` | `<row> \| <row> ...`, `hl <n>`, `close` | For testing: the game's own list menu with these rows (up to 12) in mid-screen; `hl` moves its highlight (from 0). |
@@ -248,9 +271,9 @@ admin) calls it off.
 
 1. `/race new airport` starts a race called airport (up to 24 letters, digits, - or _).
 2. `/race cp` where you stand sets the start line. Drive the route and `/race cp` at each checkpoint
-   (at least 20 m apart, up to 63). E does the same as `/race cp` (so does D-pad left on an Xbox pad;
-   SixM cannot read a PlayStation pad yet), so you can mark the route without stopping; a panel on the
-   right shows the race and its checkpoints so far.
+   (at least 20 m apart, up to 63). E does the same as `/race cp` (so does D-pad left on a controller),
+   so you can mark the route without stopping; a panel on the right shows the race and its checkpoints
+   so far.
    `/race undo` takes the last one back; `/race cp x y z` places one by coordinates.
 3. `/race car tulip` (or a model hash), `/race time 21:30` and `/race weather rain` set the car, time
    and weather. The defaults are the tulip, 12:00 and clear. Weathers: sunny, clear, clouds, overcast,

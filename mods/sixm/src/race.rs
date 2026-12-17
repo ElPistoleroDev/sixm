@@ -25,8 +25,11 @@ use larp_mod_api::{Args, Mod, Vector3, natives as n};
 use mlua::Table;
 
 pub(crate) const RESOURCE: &str = "race";
-/// Four for the race itself and sixteen saved races' starts.
-pub(crate) const MAX_MARKS: usize = 20;
+/// Shared by every resource: the race's own (four, and a start for each saved race) and
+/// `map.marks` (banks, garages and the like on a roleplay server). The game's blip pool
+/// holds hundreds (428 counted in free roam, 2026-12-16), so a server can mark its
+/// places across the whole map; it was 20.
+pub(crate) const MAX_MARKS: usize = 100;
 /// How often live blips are checked against the game while nothing changes.
 const RECHECK: Duration = Duration::from_millis(500);
 /// `blip_style_objective`: the style the game's own missions give the place
@@ -405,19 +408,23 @@ pub(crate) fn current_lock() -> Option<Lock> {
 }
 
 /// Whether this game shares none of its own people, traffic and parked
-/// cars: in a race without traffic. Its track has only the racers on it,
-/// and what the game still has standing about is being cleared, not shown
-/// to the other racers. Each racer's game shared its street life into the
-/// race otherwise: one game put 131 cars and 32 people there in four
-/// minutes of one race (2026-12-14), each made and taken away again in the
-/// others' games, and so many things near each racer that the server sent
-/// the race cars themselves half as often.
-pub(crate) fn no_street_life() -> bool {
-    shares_nothing(current_lock().map(|l| l.traffic))
+/// cars: wherever its own vehicles are cleared ([`sweeps`]), in a race
+/// without traffic and in free roam on a server with `ambient = false`
+/// (`ambient`: the server's, `free_roam`: not in the story). What the game
+/// still has standing about there is being cleared, not shown to the
+/// others. Each racer's game shared its street life into the race
+/// otherwise: one game put 131 cars and 32 people there in four minutes of
+/// one race (2026-12-14), each made and taken away again in the others'
+/// games, and so many things near each racer that the server sent the race
+/// cars themselves half as often. Without ambient life, one game near one
+/// other player shared 616 such things in 20 minutes (2026-12-15).
+pub(crate) fn no_street_life(ambient: Option<bool>, free_roam: bool) -> bool {
+    shares_nothing(current_lock().map(|l| l.traffic), ambient, free_roam)
 }
 
-fn shares_nothing(race_traffic: Option<bool>) -> bool {
-    race_traffic == Some(false)
+/// What is cleared is not shared: the same rule as [`sweeps`].
+fn shares_nothing(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> bool {
+    sweeps(race_traffic, ambient, free_roam)
 }
 
 /// The server's world as this game should show it: the race's own while
@@ -482,6 +489,8 @@ impl Backend for Native<'_> {
         if let Some(sprite) = mark.sprite() {
             let _ = self.m.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
         }
+        // An empty world takes the game's icons off; a script's stays.
+        crate::markers::keep(h, true);
         Some(h)
     }
     fn exists(&self, handle: i32, kind: Kind) -> bool {
@@ -507,6 +516,7 @@ impl Backend for Native<'_> {
                 .is_some_and(|r| r.bool())
     }
     fn remove(&mut self, mut handle: i32, kind: Kind) {
+        crate::markers::keep(handle, false);
         if self.checkpoint(kind) {
             crate::script_markers::remove(self.m, handle);
         } else if self.exists(handle, kind) {
@@ -825,6 +835,52 @@ pub(crate) fn games_own(population: Option<i32>) -> bool {
     population.is_some_and(|t| (1..7).contains(&t))
 }
 
+/// How far `g` is from `at` and its population type, when it is one of the
+/// game's own vehicles within `reach`: not a shared car, not a copy of one,
+/// not one sixm or a script made, and not already going.
+fn street_car(m: &Mod, g: larp_mod_api::Guid, at: larp_mod_api::Vector3, reach: f32) -> Option<(f32, i32)> {
+    if crate::objects::is_object(g) || crate::puppets::is_puppet(g) || crate::is_ours(g) {
+        return None;
+    }
+    let far = larp_mod_api::game::coords(m, g)?.distance(at);
+    if far >= reach {
+        return None;
+    }
+    let population = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
+    population.filter(|_| games_own(population)).map(|p| (far, p))
+}
+
+/// The most `car.clear_street` takes away in one call.
+pub(crate) const CLEAR_MOST: usize = 32;
+
+/// `car.clear_street(radius, at?)`: takes away the game's own vehicles within
+/// `radius` of `at` (none: the player), the nearest first, as
+/// [`RaceCar::sweep_traffic`] does. Never the one the player is in. How many,
+/// or why not.
+pub(crate) fn clear_street(m: &Mod, at: Option<larp_mod_api::Vector3>, radius: f32) -> Result<usize, &'static str> {
+    if !crate::story::free(m) {
+        return Err("not in free roam");
+    }
+    let me = larp_mod_api::game::player_ped(m).ok_or("no player")?;
+    let at = at.or_else(|| larp_mod_api::game::coords(m, me)).ok_or("no player")?;
+    let mine = crate::world::vehicle_of(m, me);
+    let mut found: Vec<_> = crate::pool::vehicles()
+        .ok_or("no native")?
+        .into_iter()
+        .filter(|g| Some(*g) != mine)
+        .filter_map(|g| street_car(m, g, at, radius).map(|(far, _)| (far, g)))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.truncate(CLEAR_MOST);
+    for (_, g) in &found {
+        crate::puppets::retire_car(m, *g);
+    }
+    if !found.is_empty() {
+        m.log(&format!("car.clear_street: cleared {} of the game's vehicles", found.len()));
+    }
+    Ok(found.len())
+}
+
 /// Whether the game's own vehicles around the player are cleared: in a race
 /// as it says, elsewhere in free roam on a server with `ambient = false`.
 fn sweeps(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> bool {
@@ -1125,6 +1181,12 @@ impl RaceCar {
         self.seat_tried = None;
         self.seated = false;
         self.engine = None;
+    }
+
+    /// Whether the race has the player's seat (`race.seat` is set): then no
+    /// script's `seat.put` moves them.
+    pub(crate) fn has_car(&self) -> bool {
+        self.car.is_some()
     }
 
     /// `race.respawn(point, now)`: where a racer who gets out is put back,
@@ -1538,8 +1600,8 @@ impl RaceCar {
         self.engine = None;
         // Not while a move is under way: once it has landed (its car comes
         // as it settles).
-        if crate::world::is_dead(m, me) || crate::tp::seat_waits()
-            || self.seat_tried.is_some_and(|t| now.saturating_duration_since(t) < RECHECK) {
+        let waits = crate::tp::seat_waits();
+        if crate::world::is_dead(m, me) || !crate::seat::may_try(now, self.seat_tried, waits) {
             return;
         }
         self.seat_tried = Some(now);
@@ -1657,7 +1719,9 @@ mod tests {
         // Never more than the game is given.
         by.insert(
             "a-lot".to_owned(),
-            (0..30).map(|i| m(i as f32, "after", "Many")).collect(),
+            (0..MAX_MARKS + 10)
+                .map(|i| m(i as f32, "after", "Many"))
+                .collect(),
         );
         let all = merged(&by);
         assert_eq!(all.len(), MAX_MARKS);
@@ -1810,9 +1874,19 @@ mod tests {
 
     #[test]
     fn a_race_without_traffic_shares_no_street_life() {
-        assert!(shares_nothing(Some(false)), "a race without traffic");
-        assert!(!shares_nothing(Some(true)), "a race with traffic shares as free roam does");
-        assert!(!shares_nothing(None), "no race");
+        assert!(shares_nothing(Some(false), Some(true), true), "a race without traffic");
+        assert!(!shares_nothing(Some(true), Some(true), true), "a race with traffic shares as free roam does");
+        assert!(!shares_nothing(None, Some(true), true), "no race");
+        assert!(!shares_nothing(None, None, true), "not on a server");
+    }
+
+    #[test]
+    fn a_server_without_ambient_life_shares_no_street_life() {
+        // Its games clear their own cars (`sweeps`): shared, each was made
+        // and removed again for everyone near.
+        assert!(shares_nothing(None, Some(false), true), "free roam without ambient life");
+        assert!(!shares_nothing(None, Some(false), false), "the story keeps its own");
+        assert!(!shares_nothing(Some(true), Some(false), true), "a race that wants traffic");
     }
 
     #[test]
@@ -1971,9 +2045,11 @@ mod tests {
     }
 
     #[test]
-    fn at_most_twenty_marks() {
+    fn at_most_max_marks() {
         let (mut e, mut t) = (Mock::default(), RaceMarks::default());
-        let want: Vec<Mark> = (0..25).map(|i| m(i as f32 * 10.0, "after", "x")).collect();
+        let want: Vec<Mark> = (0..MAX_MARKS + 5)
+            .map(|i| m(i as f32 * 10.0, "after", "x"))
+            .collect();
         t.reconcile(&want, &mut e);
         assert_eq!(e.handles.len(), MAX_MARKS);
     }

@@ -456,7 +456,7 @@ pub mod decorator {
     pub const DECOR_SET_INT: u64 = 0xad59f6f01770b280;
     /// `bool DECOR_SET_STRING(Entity entity, uint32_t name, uint32_t value_hash)`
     ///
-    /// title+0x3CDA300. Takes a 32-bit value (a string's hash, as GTA V stores string decorators), not a
+    /// title+0x3CDA300. Takes a 32-bit value (a string's hash, as FiveM stores string decorators), not a
     /// string. Returned true on a type-2 name but _DECOR_GET_STRING read 0: the right type number is not
     /// known yet.
     ///
@@ -1696,7 +1696,7 @@ pub mod misc {
     /// title+0x3E920D0. joaat('rain') = 0x54A69840 (with true,true,true,0.0,false,false and
     /// _SET_WEATHER_TYPE_FROZEN(true)) gave rain at once; the game then reports 0x2F55E2BE from
     /// _GET_NEXT/_PREV_WEATHER_TYPE_HASH_NAME. Free roam started on 0x93874CE2 -> 0x2ADBAD80 (names
-    /// unknown; not GTA V's).
+    /// unknown; not FiveM's).
     pub const SET_WEATHER_TYPE: u64 = 0x01f6a4a5a6e8b0e5;
     /// `void SET_WIND_SPEED(float p0)`
     pub const SET_WIND_SPEED: u64 = 0x23fb56602ff3d27d;
@@ -1991,7 +1991,13 @@ pub mod object {
 pub mod pad {
     /// `void DISABLE_ALL_CONTROL_ACTIONS(int control)`
     pub const DISABLE_ALL_CONTROL_ACTIONS: u64 = 0xef835089d65467a5;
-    /// `void DISABLE_CONTROL_ACTION(int p0, int p1, bool p2)`
+    /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// `action` is a 32-bit INPUT_* hash, like game_prompt's INPUT_AIM 0xF84FA74F, not a small index. Takes
+    /// effect for one frame: call it every frame. Used by input.block with control 0. Not called in the
+    /// game yet: whether control 0 and each hash take effect is unchecked.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const DISABLE_CONTROL_ACTION: u64 = 0xf863094301664992;
     /// `void ENABLE_CONTROL_ACTION(int p0, int p1, Any p2)`
     pub const ENABLE_CONTROL_ACTION: u64 = 0xa29b3eaacaeddfda;
@@ -2200,7 +2206,7 @@ pub mod ped {
     /// `Vector3 GET_PED_BONE_COORDS(Ped ped, int boneTag, Vector3 offset)`
     ///
     /// title+0x4BCBF70. A bone TAG, looked up safely: an unknown tag gives the entity's own position (no
-    /// fault). GTA V's head tag 31086 is unknown here; 21030 (RDR2's head) resolves to a bone but moved
+    /// fault). FiveM's head tag 31086 is unknown here; 21030 (RDR2's head) resolves to a bone but moved
     /// under 2 cm between crouched and standing, so it is not a crouch signal.
     pub const GET_PED_BONE_COORDS: u64 = 0xbf1794b1e83f8039;
     /// `int GET_PED_BONE_INDEX(Ped ped, int boneTag)`
@@ -3931,7 +3937,11 @@ pub mod vehicle {
     pub const IS_VEHICLE_STUCK_TIMER_UP: u64 = 0x6c6afc3ae54568ac;
     /// `bool IS_VEHICLE_WINDOW_INTACT(Vehicle p0, int p1)`
     pub const IS_VEHICLE_WINDOW_INTACT: u64 = 0xc1fa4ed3f186ef59;
-    /// `void MODIFY_VEHICLE_TOP_SPEED(Vehicle p0, float p1)`
+    /// `void MODIFY_VEHICLE_TOP_SPEED(Vehicle vehicle, float percent)`
+    ///
+    /// title+0x4A8BE20. Top speed of that one car as a relative percent, the game using 1 + 0.01 * percent:
+    /// -50 took one car from 140 to 89 km/h, and 0 put it back. It holds after one call (a whole 25 s run),
+    /// and it is a set, not an add: the same number again changes nothing.
     pub const MODIFY_VEHICLE_TOP_SPEED: u64 = 0x8b353295ca526c73;
     /// `void REMOVE_VEHICLE_ASSET(Any p0)`
     pub const REMOVE_VEHICLE_ASSET: u64 = 0xa4c70a527775b198;
@@ -4205,12 +4215,15 @@ pub mod vehicle {
     pub const CLEAR_VEHICLE_EXCLUSIVE_DRIVERS: u64 = 0xd7d7c7a6864e6652;
     /// `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)`
     ///
-    /// title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit preset
-    /// hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the preset
-    /// lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known yet, so
-    /// remote looks never drive it.
-    ///
-    /// **Not live-tested**: named and laid out from IDA only.
+    /// Live 192, driver in own stopped car: with a preset of the model it changes the kit and the preset
+    /// reads back, and the number of fitted items stays the same. Bison 1800 0x2f56bea2: kit b15d46ff ->
+    /// 70612be3 (sheriff truck, no rear bumper). coquette4 0xa5088879: kit c5d61e8b -> 40aaa8f5 (Capri
+    /// police car, black). Tempesta 0x1f500350: kit c26db349 -> badbdc96 (body not drawn). A spec hash is
+    /// not a preset: 0x70612be3 (joaat bison1800_police_spec) read back preset 0x7e01062a and gave another
+    /// stock look. title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit
+    /// preset hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the
+    /// preset lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known
+    /// yet, so remote looks never drive it.
     pub const _APPLY_VEHICLE_PRESET_BY_HASH: u64 = 0x6641a3e95c5a9bcf;
     /// `void _ADD_MOD_ITEM_TO_VEHICLE(Vehicle vehicle, uint32_t item)`
     ///
@@ -4218,12 +4231,15 @@ pub mod vehicle {
     /// on the vehicle's mod component, in place of the item in its slot. Returns nothing: only a read of
     /// the fitted items shows whether it took. Live 1.0.2.1 (docs/vehicle-paint-sync.md): one paint item on
     /// a stopped, empty car with a matching kit read back changed. sixm checks each item's slot in the
-    /// local catalog first and writes only to stopped, empty cars.
+    /// local catalog first and writes only to stopped, empty cars. Live build 192: car.fit fitted a
+    /// 156-item police '19 Buffalo build on the driver's own stopped car with the driver in it, and the
+    /// look changed at once.
     pub const _ADD_MOD_ITEM_TO_VEHICLE: u64 = 0xf8d9720ab9633c40;
     /// `void _REMOVE_MOD_ITEM_FROM_VEHICLE(Vehicle vehicle, uint32_t item)`
     ///
     /// title+0x4A8CF40 -> worker +0x4AA5360 (IDA on 1.0.2.1). Reads a vehicle guid and a fitted item key
-    /// and takes the item off the mod component. Returns nothing. sixm does not call it yet.
+    /// and takes the item off the mod component. Returns nothing. car.fit calls it for its remove list,
+    /// before adding; not yet checked in the game on its own.
     ///
     /// **Not live-tested**: named and laid out from IDA only.
     pub const _REMOVE_MOD_ITEM_FROM_VEHICLE: u64 = 0xbaf45734dd937c4e;
@@ -4246,6 +4262,38 @@ pub mod vehicle {
     /// nobody in the car, and make no sound; the siren sound comes only from the game's own siren button.
     /// State 0 turns the lights off and leaves a sound the button started.
     pub const _SET_EMERGENCY_VEHICLE_SIREN_STATE: u64 = 0x23e82748bcee97b8;
+    /// `void SET_VEHICLE_CHEAT_POWER_INCREASE(Vehicle vehicle, float value)`
+    ///
+    /// title+0x4A92630. Stores value on the car's control part; the game drives with 1 + value, so 0.0 is
+    /// normal (a fresh car stores 0), 1.0 is double, 2.0 is triple and -0.5 is half. Tested in the game on
+    /// one car, 0 to 100 km/h: no call 5.04 s, 0.0 5.03 s, 1.0 2.97 s. Called every frame, 2.0 pulled
+    /// harder with the top speed unchanged.
+    pub const SET_VEHICLE_CHEAT_POWER_INCREASE: u64 = 0xad41e5e73182066b;
+    /// `bool _VEHICLE_IS_KEY_LOCKED(Vehicle vehicle)`
+    ///
+    /// title+0x4a96d60. Whether the car's key lock is on: bit 12 or bit 13 of one flag word (see
+    /// _SET_VEHICLE_NEEDS_KEYS and _SET_VEHICLE_NEVER_UNLOCKS). The name is a community guess for this
+    /// hash. Not yet called through SixM's car.key_locked in the game.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _VEHICLE_IS_KEY_LOCKED: u64 = 0x4ed3fb8c7eaa94af;
+    /// `void _SET_VEHICLE_NEEDS_KEYS(Vehicle vehicle, bool toggle)`
+    ///
+    /// title+0x4a93ea0. Sets bit 13 of the car's key lock flag word. A modern car with it set shows the
+    /// game's key offer and will not start; the game clears it on a car that has run. The name is a
+    /// community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in
+    /// the game.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _SET_VEHICLE_NEEDS_KEYS: u64 = 0xe0ef4ffb6a7c23c7;
+    /// `void _SET_VEHICLE_NEVER_UNLOCKS(Vehicle vehicle, bool toggle)`
+    ///
+    /// title+0x4a93f00. Sets bit 12 of the car's key lock flag word. With it set the lock holds on a car
+    /// that has run. The name is a community guess for this hash. Not yet called through SixM's
+    /// car.unlock_keys and car.lock_keys in the game.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _SET_VEHICLE_NEVER_UNLOCKS: u64 = 0xef7185cf3b34c7c6;
 }
 
 /// The `VOLUME` namespace.
@@ -4323,6 +4371,10 @@ pub mod weapon {
     /// `int GET_PED_AMMO_TYPE_FROM_WEAPON(Entity p0, int p1)`
     pub const GET_PED_AMMO_TYPE_FROM_WEAPON: u64 = 0xcd94608b80152c74;
     /// `bool GET_PED_WEAPON_GUID_AT_ATTACH_POINT(Entity p0, Any p1, int p2, int p3)`
+    ///
+    /// Live 2026-12-16 on the own ped: (ped, &guid, place, 0) writes the item's guid, two words seen. The
+    /// drawn weapon was at place 0, a stowed rifle at 9; 2 and 3 held other items. GET_CURRENT_PED_WEAPON
+    /// takes the same places.
     pub const GET_PED_WEAPON_GUID_AT_ATTACH_POINT: u64 = 0xa71add9a96d61dde;
     /// `int GET_WEAPONTYPE_GROUP(int p0)`
     pub const GET_WEAPONTYPE_GROUP: u64 = 0xae6600da1235eb35;
@@ -4427,6 +4479,10 @@ pub mod weapon {
     /// `void _REMOVE_ALL_PED_AMMO(Entity p0)`
     pub const _REMOVE_ALL_PED_AMMO: u64 = 0x14344debe47c3f21;
     /// `int _REMOVE_WEAPON_FROM_PED_BY_GUID(Entity p0, Any p1, int p2)`
+    ///
+    /// Live 2026-12-16 on the own ped: (ped, &guid, 0) takes a drawn or a stowed weapon away;
+    /// HAS_PED_GOT_WEAPON then says no. Still found in the same tick, gone a second later. The int returned
+    /// (983040, 1310720) is not understood.
     pub const _REMOVE_WEAPON_FROM_PED_BY_GUID: u64 = 0x6e7eeb7aae3c48ea;
     /// `void _SET_AMMO_TYPE_FOR_PED_WEAPON(Entity p0, int p1, int p2)`
     pub const _SET_AMMO_TYPE_FOR_PED_WEAPON: u64 = 0xadc7cc1d3363bc6c;
@@ -4439,7 +4495,7 @@ pub mod weapon {
     /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4A87E00. Unnamed in
     /// the database. Reaches the same core as the weapon-collection native and returns the weapon. Slots:
     /// ped guid (q q), weapon hash (i, 32-bit, see _GET_DEFAULT_UNARMED_WEAPON_HASH), ammo (i), u64, int.
-    /// Live 2026-12-08: with GTA V's pistol hash (0x1B06D571) it returned 0x2837B0008 but
+    /// Live 2026-12-08: with FiveM's pistol hash (0x1B06D571) it returned 0x2837B0008 but
     /// HAS_PED_GOT_WEAPON stayed false (that hash may not be a weapon here; HAS_PED_GOT_WEAPON is true for
     /// the unarmed hash 0x5595784F). Later the same night: also fails with real weapon hashes from the
     /// weapon table, on an NPC and on the player. Use _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR instead.
@@ -4491,6 +4547,12 @@ pub mod draw {
     /// `void DISABLE_ALL_CONTROL_ACTIONS(int control)`
     pub const DISABLE_ALL_CONTROL_ACTIONS: u64 = 0xef835089d65467a5;
     /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// `action` is a 32-bit INPUT_* hash, like game_prompt's INPUT_AIM 0xF84FA74F, not a small index. Takes
+    /// effect for one frame: call it every frame. Used by input.block with control 0. Not called in the
+    /// game yet: whether control 0 and each hash take effect is unchecked.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const DISABLE_CONTROL_ACTION: u64 = 0xf863094301664992;
     /// `bool IS_CONTROL_JUST_PRESSED(int control, int action)`
     pub const IS_CONTROL_JUST_PRESSED: u64 = 0xe224b6d0a7fbe8ef;
@@ -5504,6 +5566,7 @@ pub use vehicle::SET_VEHICLE_BODY_HEALTH;
 pub use vehicle::SET_VEHICLE_CAN_BE_TARGETTED;
 pub use vehicle::SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED;
 pub use vehicle::SET_VEHICLE_CAN_BREAK;
+pub use vehicle::SET_VEHICLE_CHEAT_POWER_INCREASE;
 pub use audio::SET_VEHICLE_CONVERSATIONS_PERSIST;
 pub use vehicle::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME;
 pub use vehicle::SET_VEHICLE_DIRT_LEVEL;
@@ -6273,6 +6336,8 @@ pub use vehicle::_SET_TRAIN_LEAVE_STATION;
 pub use vehicle::_SET_TRAIN_STOPS_FOR_STATIONS;
 pub use vehicle::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP;
 pub use vehicle::_SET_VEHICLE_MUD_LEVEL;
+pub use vehicle::_SET_VEHICLE_NEEDS_KEYS;
+pub use vehicle::_SET_VEHICLE_NEVER_UNLOCKS;
 pub use vehicle::_SET_VEHICLE_ROAD_LINK_FORCED;
 pub use vehicle::_SET_VEHICLE_WET_LEVEL;
 pub use misc::_SET_WEATHER_TYPE_FROZEN;
@@ -6359,6 +6424,7 @@ pub use unlock::_UNLOCK_IS_NEW;
 pub use entity::_UNPIN_MAP_ENTITY;
 pub use ped::_UNRESERVE_AMBIENT_PEDS;
 pub use ped::_UPDATE_PED_WOUND_EFFECT;
+pub use vehicle::_VEHICLE_IS_KEY_LOCKED;
 pub use ped::_WARP_PED_OUT_OF_VEHICLE;
 
 /// Every native, as `(namespace, name, hash)`.
@@ -8132,6 +8198,10 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "IS_VEHICLE_SIREN_ON", 0x2bd8340a7e0612f6),
     ("VEHICLE", "SET_VEHICLE_SIREN", 0xbf8db1700ae93dc1),
     ("VEHICLE", "_SET_EMERGENCY_VEHICLE_SIREN_STATE", 0x23e82748bcee97b8),
+    ("VEHICLE", "SET_VEHICLE_CHEAT_POWER_INCREASE", 0xad41e5e73182066b),
+    ("VEHICLE", "_VEHICLE_IS_KEY_LOCKED", 0x4ed3fb8c7eaa94af),
+    ("VEHICLE", "_SET_VEHICLE_NEEDS_KEYS", 0xe0ef4ffb6a7c23c7),
+    ("VEHICLE", "_SET_VEHICLE_NEVER_UNLOCKS", 0xef7185cf3b34c7c6),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),

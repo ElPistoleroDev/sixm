@@ -1,4 +1,4 @@
-//! `car.repair`, `car.flip` and `car.health` for any resource, on a host that
+//! `car.repair`, `car.flip`, `car.health` and `car.handling` for any resource, on a host that
 //! answers only the natives a car's health and its driver's rules are read with.
 
 use std::cell::RefCell;
@@ -35,6 +35,9 @@ struct Game {
     at: [f32; 3],
     /// Degrees, rolled onto its side or roof when past 60.
     roll: f32,
+    /// The ammo type of any weapon (0: it takes none), how much the player
+    /// has, and the most they may carry (0: the game doesn't say).
+    ammo: (u32, i32, i32),
 }
 impl Default for Game {
     fn default() -> Self {
@@ -51,6 +54,7 @@ impl Default for Game {
             speed: 0.0,
             at: [100.0, 200.0, 30.0],
             roll: 0.0,
+            ammo: (0, 0, 0),
         }
     }
 }
@@ -92,6 +96,11 @@ extern "C" fn invoke(hash: u64, args: *const u64, count: u32, out: *mut u64) -> 
             n::GET_VEHICLE_BODY_HEALTH => out[0] = g.body.to_bits().into(),
             n::IS_VEHICLE_WINDOW_INTACT => out[0] = (!g.broken_windows.contains(&args[2])).into(),
             n::_IS_VEHICLE_DOOR_BROKEN => out[0] = g.broken_doors.contains(&args[2]).into(),
+            n::GET_PED_AMMO_TYPE_FROM_WEAPON => out[0] = g.ammo.0.into(),
+            n::GET_PED_AMMO_BY_TYPE if args[2] as u32 == g.ammo.0 => out[0] = g.ammo.1 as u32 as u64,
+            // SAFETY: the caller passes a place for one whole number.
+            n::GET_MAX_AMMO => unsafe { *(args[2] as *mut i32) = g.ammo.2 },
+            n::SET_PED_AMMO_BY_TYPE => g.ammo.1 = g.ammo.1.max((args[3] as u32 as i32).min(g.ammo.2)),
             n::SET_VEHICLE_FIXED => g.changes.push(hash),
             n::SET_VEHICLE_ON_GROUND_PROPERLY => {
                 g.changes.push(hash);
@@ -205,6 +214,51 @@ fn health_reads_nothing_on_foot_or_in_a_wreck() {
     GAME.with_borrow_mut(|g| (g.dead, g.body) = (false, f32::NAN));
     vm.load("unreadable", "assert(car.health() == nil)")
         .unwrap();
+}
+
+#[test]
+fn handling_answers_false_and_why_on_foot_and_on_an_unchecked_build() {
+    let (vm, _shared, _m) = script("garage");
+    vm.load(
+        "on foot",
+        "local r, why = car.handling(); assert(r == false and why == 'You are not in a car.')",
+    )
+    .unwrap();
+    // In a car, but this is not the one game build whose code was read (a test
+    // never looks into its own process): nothing is read, and it says why.
+    GAME.with_borrow_mut(|g| g.in_car = true);
+    vm.load(
+        "unchecked",
+        "local r, why = car.handling(); assert(r == false and why == 'Handling is not read on this game build.')",
+    )
+    .unwrap();
+}
+
+#[test]
+fn handling_gives_plain_numbers_by_section_and_names_what_is_missing() {
+    use crate::car_handling_read::{Reading, Val};
+    let lua = mlua::Lua::new();
+    // Made-up numbers, not a car's.
+    let reading = Reading {
+        sections: vec![
+            ("chassis", vec![("mass", Val::Num(0.25)), ("inertia", Val::Vec3([1.0, 2.0, 3.0]))]),
+            ("drivetrain", vec![("gear_count", Val::Whole(7))]),
+        ],
+        missing: vec!["wheels", "engine"],
+        ..Reading::default()
+    };
+    let t = handling_table(&lua, &reading, Some(0x1234)).unwrap();
+    lua.globals().set("h", t).unwrap();
+    lua.load(
+        "assert(h.chassis.mass == 0.25 and h.chassis.inertia.y == 2.0 and h.drivetrain.gear_count == 7)
+         assert(h.missing[1] == 'wheels' and h.missing[2] == 'engine' and #h.missing == 2)
+         assert(h.wheels == nil and h.probe == nil)",
+    )
+    .exec()
+    .unwrap();
+    // A read with every section leaves no `missing`.
+    let t = handling_table(&lua, &Reading::default(), None).unwrap();
+    assert!(!t.contains_key("missing").unwrap());
 }
 
 /// Free roam as the free-roam mod notes it (`<process> free` in `active.txt`,
@@ -473,4 +527,38 @@ fn a_shared_car_is_the_drivers_only_while_it_is_theirs() {
         [n::SET_VEHICLE_FIXED, n::SET_VEHICLE_ON_GROUND_PROPERLY]
     );
     crate::objects::unbind_for_test(9020);
+}
+
+#[test]
+fn the_street_is_cleared_only_in_free_roam_and_within_a_sane_circle() {
+    let roam = Roam::new("street", Some("story"));
+    let (vm, _shared, _m) = script("admin");
+    vm.load("story", "local n, why = car.clear_street(10) assert(n == false and why == 'not in free roam', why)").unwrap();
+    roam.note(Some("free"));
+    // Nothing of the game is there to look through in a test.
+    vm.load("free", "local n, why = car.clear_street(10, {x = 1, y = 2, z = 3}) assert(n == false and why == 'no native', why)").unwrap();
+    for bad in ["0", "101", "0/0", "-5", "10, {x = 1, y = 2}", "10, {x = 1, y = 0/0, z = 3}", ""] {
+        assert!(vm.load("bad", &format!("car.clear_street({bad})")).is_err(), "{bad}");
+    }
+    assert!(changes().is_empty());
+}
+
+#[test]
+fn ammo_is_counted_for_a_weapon_that_takes_some() {
+    use crate::world::{ammo_of, fill_ammo};
+    let (_vm, _shared, m) = script("armoury");
+    let me = Guid { low: ME[0], high: ME[1] };
+    let has = |ammo| GAME.with_borrow_mut(|g| g.ammo = ammo);
+    assert_eq!(ammo_of(&m, me, 7), None, "a knife, or a weapon they don't carry");
+    has((9, 0, 80));
+    assert_eq!(ammo_of(&m, me, 7), Some((0, Some(80))), "an empty gun is not a knife");
+    has((9, 76, 80));
+    assert_eq!(ammo_of(&m, me, 7), Some((76, Some(80))));
+    has((9, 76, 0));
+    assert_eq!(ammo_of(&m, me, 7), Some((76, None)));
+    // Filling goes by the same numbers: up, never down.
+    has((9, 76, 80));
+    assert!(!fill_ammo(&m, me, 7, Some(30)));
+    assert!(fill_ammo(&m, me, 7, None));
+    assert_eq!(ammo_of(&m, me, 7), Some((80, Some(80))));
 }

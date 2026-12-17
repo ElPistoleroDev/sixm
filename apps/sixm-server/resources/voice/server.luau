@@ -1,13 +1,18 @@
 -- Server-owned proximity policy; distances live in the manifest.
 -- Other resources put a player on a channel with emit("voice:join", id, channel)
--- and take them off with emit("voice:leave", id, channel). emit("voice:listen",
--- id, channel) puts them on it to hear only, and emit("voice:radio", id, channel)
--- gives their radio key a channel they are on to talk on (nil: none). `on`
--- hears only the server's own scripts, never a player's client.
-on("voice:join", function(id, channel) voice.join(id, channel) end)
+-- and take them off with emit("voice:leave", id, channel). `on` hears only the
+-- server's own scripts, never a player's client. A third word says how they
+-- are on it: "talk" (the default), "radio" or "listen".
+on("voice:join", function(id, channel, how) voice.join(id, channel, how) end)
 on("voice:leave", function(id, channel) voice.leave(id, channel) end)
-on("voice:listen", function(id, channel) voice.listen(id, channel) end)
-on("voice:radio", function(id, channel) voice.radio(id, channel) end)
+-- The earlier words for two of these: emit("voice:listen", id, channel) is
+-- voice:join with "listen", and emit("voice:radio", id, channel) is voice:join
+-- with "radio" (a nil channel changes nothing: join the channel again with
+-- "listen" or "talk").
+on("voice:listen", function(id, channel) voice.join(id, channel, "listen") end)
+on("voice:radio", function(id, channel)
+    if channel ~= nil then voice.join(id, channel, "radio") end
+end)
 -- What this voice can do, for resources that ask with emit("voice:ask_features"), and
 -- once it starts: a voice from before them never answers.
 local FEATURES = {"channels", "listen", "radio"}
