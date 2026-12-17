@@ -213,6 +213,7 @@ impl Organizer {
             prompt: None,
             tried: None,
             prompt_failed: false,
+            dressed: Default::default(),
             told: false,
         }
     }
