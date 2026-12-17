@@ -3,8 +3,9 @@
 pub struct Settings {
     pub enabled: bool,
     daily_backup: bool,
-    /// A PostgreSQL server to use instead of SQLite files, and the file of
-    /// the authority that signed its certificate when it is not a public one.
+    /// A PostgreSQL, MySQL or MariaDB server to use instead of SQLite files,
+    /// and the file of the authority that signed its certificate when it is
+    /// not a public one.
     url: Option<pg::Url>,
     ca: Option<PathBuf>,
     rows: usize,
@@ -49,6 +50,14 @@ fn name_ok(s: &str) -> bool {
             && s.as_bytes()[3].is_ascii_digit())
 }
 impl Settings {
+    /// What `db.dialect` tells scripts: the SQL that `url` takes.
+    fn dialect(&self) -> &'static str {
+        match &self.url {
+            None => "sqlite",
+            Some(url) if my::takes(&url.0) => "mysql",
+            Some(_) => "postgres",
+        }
+    }
     fn file(&self, name: &str) -> DatabaseResult<String> {
         if !self.enabled {
             return Err("database disabled".into());

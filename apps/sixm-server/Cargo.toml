@@ -27,6 +27,9 @@ webpki-roots = "1.0"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 bytes = "1"
+# An owner's MySQL or MariaDB server ([database] url = "mysql://..."). Synchronous, as the database
+# workers are; pure Rust: rustls with ring, and flate2 without zlib.
+mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust", "rustls-tls-ring"] }
 
 [lints]
 workspace = true

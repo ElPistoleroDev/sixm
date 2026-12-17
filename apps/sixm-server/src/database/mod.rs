@@ -29,6 +29,8 @@ mod maintenance;
 mod store;
 mod pg;
 mod pg_sql;
+mod my;
+mod my_sql;
 use typed::Cell;
 use typed::Declared;
 include!("settings.rs");

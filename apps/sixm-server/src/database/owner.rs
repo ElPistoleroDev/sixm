@@ -39,8 +39,10 @@ impl Engine {
             if !config.enabled || closing.load(Ordering::Acquire) {
                 return "database unavailable".into();
             }
-            if config.url.is_some() {
-                return "not with PostgreSQL: use its own tools (psql, pg_dump, pg_restore)".into();
+            match config.dialect() {
+                "postgres" => return "not with PostgreSQL: use its own tools (psql, pg_dump, pg_restore)".into(),
+                "mysql" => return "not with MySQL: use its own tools (mysql, mysqldump)".into(),
+                _ => {}
             }
             let w: Vec<_> = line.split_whitespace().collect();
             let (file,arg)=match w.as_slice(){

@@ -71,11 +71,16 @@ pub struct Engine {
 impl Engine {
     pub fn new(root: PathBuf, mut settings: Settings) -> Self {
         if settings.enabled && let Some(url) = &settings.url {
-            match pg::Postgres::new(url, settings.ca.as_deref()) {
+            let server: DatabaseResult<Arc<dyn store::Backend>> = if my::takes(&url.0) {
+                my::Mysql::new(url, settings.ca.as_deref()).map(|b| Arc::new(b) as _)
+            } else {
+                pg::Postgres::new(url, settings.ca.as_deref()).map(|b| Arc::new(b) as _)
+            };
+            match server {
                 Ok(backend) => {
-                    // The owner backs PostgreSQL up with its own tools.
+                    // The owner backs the server up with its own tools.
                     settings.daily_backup = false;
-                    return Self::with(Arc::new(backend), root, settings);
+                    return Self::with(backend, root, settings);
                 }
                 // Never SQLite instead: the players' data would seem gone.
                 Err(e) => {
