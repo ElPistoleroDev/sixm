@@ -196,6 +196,11 @@ database server: `url = "postgres://user:password@host/database"` for
 `ca = "authority.pem"` trusts the authority that signed the server's
 certificate when it is not a public one. An address that can't be used turns
 the database off rather than falling back to files.
+Instead of `url`, `mysql = "mysql://user:password@host/database"` with
+`mysql_resources = ["shop", "bank"]` puts only those resources on one existing
+MySQL or MariaDB database, shared with other programs; the others keep their
+files. See [one shared MySQL database](../modding/database.md#one-shared-mysql-database-for-some-resources).
+Setting both `url` and `mysql` turns the database off.
 
 ## Optional game mode
 

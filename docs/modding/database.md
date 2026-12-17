@@ -84,6 +84,16 @@ The `db` calls, their callbacks and the limits are the same, except `file_bytes`
 - `run_ms` ends a query that runs longer, hints included. Each request starts from a fresh session: `LAST_INSERT_ID()` and the like are gone.
 - The `db` console commands and daily backups are for SQLite files. Back up with `mysqldump`.
 
+### One shared MySQL database for some resources
+
+For data that another program also uses, such as a website, name the database and the resources that use it. All the others keep their SQLite files and daily backups.
+```toml
+[database]
+mysql="mysql://site:password@127.0.0.1:3306/website"
+mysql_resources=["shop","bank"]
+```
+The listed resources run on that database as it is, with the address's own user: nothing is made, no user or database of their own, and they share all its tables. Their MySQL names (`MySQL.*`, `oxmysql`) run as written; their `db.*` calls are refused, so `db.dialect` is `"mysql"` for them. A named value that a call doesn't give, such as `@total`, stays a MySQL user variable. The rest is as above: the same statements, one transaction per request, `run_ms`, the types, TLS off this machine, and a new connection after a lost one. An address that can't be used fails those resources' calls; they never fall back to files. `mysql` and `url` can't both be set: the database is then off. Back the database up with its own tools, and keep server.toml private, as the address holds the password.
+
 ## Porting MySQL statements
 
 With SQLite files, only MySQL names translate SQL. Native db calls keep SQLite syntax. The translator runs on the file worker and all generated indexes share the original transaction and authorizer. Use one statement per call or a transaction list; pass data as bindings. Backtick identifiers and string literals are preserved. MySQL text accepts escaped quotes, backslash, newline, carriage return, tab and escaped percent or underscore (including literal LIKE patterns). NUL and unknown escapes are refused. Prefer bindings. Native db calls do not decode MySQL escapes.
