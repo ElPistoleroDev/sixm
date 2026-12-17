@@ -50,12 +50,39 @@ pub(super) fn takes(url: &str) -> bool {
     url.starts_with("mysql://") || url.starts_with("mariadb://")
 }
 
+/// The file name of the resources in `mysql_resources`, in place of their
+/// SQLite files: no SQLite file can have it, those end in `.db`.
+pub(super) const SHARED: &str = "shared.mysql";
+
 pub(super) struct Mysql(Arc<Server>);
 struct Server {
     owner: Opts,
-    /// The name in `url`: the start of each resource's database.
+    /// With `url`, the name there: the start of each resource's database.
+    /// With `mysql`, the one database the resources share.
     prefix: String,
+    /// `[database] mysql`: the database exists, and is used with the
+    /// address's own user, as written. Nothing is made, nothing checked.
+    shared: bool,
     failed: Mutex<Option<Instant>>,
+}
+
+/// `[database] mysql`: the resources in `mysql_resources` on one database of
+/// the owner's, all the others in SQLite files as before.
+pub(super) struct Split {
+    pub(super) shared: DatabaseResult<Mysql>,
+    pub(super) files: store::Sqlite,
+}
+impl store::Backend for Split {
+    fn open(&self, settings: &Settings, ticket: &Ticket) -> DatabaseResult<Box<dyn store::Store>> {
+        if ticket.file != SHARED {
+            return self.files.open(settings, ticket);
+        }
+        // Never SQLite instead: the data would seem gone.
+        self.shared
+            .as_ref()
+            .map_err(Clone::clone)?
+            .open(settings, ticket)
+    }
 }
 
 /// The address without one `key=value` of its query, and whether it was there.
@@ -79,7 +106,16 @@ fn without(url: &str, pair: &str) -> (String, bool) {
 }
 
 impl Mysql {
+    /// `[database] url`: a database and a user for each resource.
     pub(super) fn new(url: &pg::Url, ca: Option<&Path>) -> DatabaseResult<Self> {
+        Self::make(url, ca, false)
+    }
+    /// `[database] mysql`: one database that exists, shared as it is.
+    pub(super) fn shared(url: &pg::Url, ca: Option<&Path>) -> DatabaseResult<Self> {
+        Self::make(url, ca, true)
+    }
+    fn make(url: &pg::Url, ca: Option<&Path>, shared: bool) -> DatabaseResult<Self> {
+        let key = if shared { "mysql" } else { "url" };
         let text = url.0.trim();
         let rest = ["mysql://", "mariadb://"]
             .iter()
@@ -88,25 +124,26 @@ impl Mysql {
                     .filter(|s| s.eq_ignore_ascii_case(scheme))
                     .map(|_| &text[scheme.len()..])
             })
-            .ok_or(format!("url is not a MySQL address {FORM}"))?;
+            .ok_or(format!("{key} is not a MySQL address {FORM}"))?;
         let text = format!("mysql://{rest}");
         // As with PostgreSQL; the driver doesn't know it.
         let (text, plain) = without(&text, "sslmode=disable");
         // The parser's own message can quote a part of the address.
         let parsed =
-            Opts::from_url(&text).map_err(|_| format!("url is not a MySQL address {FORM}"))?;
+            Opts::from_url(&text).map_err(|_| format!("{key} is not a MySQL address {FORM}"))?;
         let prefix = parsed
             .get_db_name()
-            .ok_or(format!("url names no database {FORM}"))?
+            .ok_or(format!("{key} names no database {FORM}"))?
             .to_owned();
         if parsed.get_user().is_none_or(str::is_empty) {
-            return Err(format!("url needs a user and a host {FORM}"));
+            return Err(format!("{key} needs a user and a host {FORM}"));
         }
-        if prefix.is_empty()
-            || prefix.len() > 32
-            || !prefix
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        if !shared
+            && (prefix.is_empty()
+                || prefix.len() > 32
+                || !prefix
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'))
         {
             return Err("the database in url starts each resource's database name: use up to 32 letters, digits and _".into());
         }
@@ -144,6 +181,7 @@ impl Mysql {
         Ok(Self(Arc::new(Server {
             owner: owner.into(),
             prefix,
+            shared,
             failed: Mutex::new(None),
         })))
     }
@@ -239,6 +277,19 @@ impl Server {
     /// As the owner: the database and the user, made when they are new, and
     /// a password for this one connection. Then as that user.
     fn enter(&self, settings: &Settings, file: &str) -> DatabaseResult<(Conn, Opts)> {
+        let time = Duration::from_millis(settings.run_ms) + COMMIT;
+        if self.shared {
+            let opts = OptsBuilder::from_opts(self.owner.clone())
+                .db_name(Some(self.prefix.clone()))
+                .init(vec![session("")])
+                .read_timeout(Some(time))
+                .write_timeout(Some(time));
+            let mut conn = Conn::new(opts.clone()).map_err(err)?;
+            let mode: Option<String> = conn.query_first("SELECT @@GLOBAL.sql_mode").map_err(err)?;
+            let init = session(&mode.unwrap_or_default());
+            conn.query_drop(&init).map_err(err)?;
+            return Ok((conn, opts.init(vec![init]).into()));
+        }
         let (database, user) = names(file, &self.prefix)?;
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|_| "no random numbers")?;
@@ -264,7 +315,6 @@ impl Server {
         }
         let mode: Option<String> = owner.query_first("SELECT @@GLOBAL.sql_mode").map_err(err)?;
         drop(owner);
-        let time = Duration::from_millis(settings.run_ms) + COMMIT;
         let opts: Opts = OptsBuilder::from_opts(self.owner.clone())
             .user(Some(user))
             .pass(Some(secret))
@@ -412,10 +462,20 @@ fn said(sql: &str) -> String {
 
 impl store::Store for Link {
     fn perform(&mut self, settings: &Settings, ticket: &Ticket) -> DatabaseResult<Answer> {
+        if self.server.shared && ticket.queries.iter().any(|q| !q.mysql) {
+            return Err("this resource's database is the shared MySQL one ([database] mysql): use the MySQL names (MySQL.*, exports.oxmysql), not db.*".into());
+        }
         let statements = ticket
             .queries
             .iter()
-            .map(|q| my_sql::read(&q.sql).map_err(|why| format!("{why} [{}]", said(&q.sql))))
+            .map(|q| {
+                // With MySQL names, `@total` that no value is given for is a
+                // user variable, as it was written.
+                let given = |key: &str| q.params.contains_key(key);
+                let given: Option<&dyn Fn(&str) -> bool> =
+                    if q.mysql { Some(&given) } else { None };
+                my_sql::read(&q.sql, given).map_err(|why| format!("{why} [{}]", said(&q.sql)))
+            })
             .collect::<DatabaseResult<Vec<_>>>()?;
         if statements.len() > 1 && statements.iter().any(|s| s.ends) {
             return Err("MySQL commits at CREATE, ALTER, DROP, RENAME and TRUNCATE: send each in a call of its own".into());

@@ -55,6 +55,9 @@ impl Engine {
             let file = match file {
                 Some(n) if n.starts_with("group.") && valid(&format!("{n}.db")) => Some(format!("{n}.db")),
                 Some(n) => match config.file(n) {
+                    Ok(f) if f == my::SHARED => {
+                        return "not with the shared MySQL database: use its own tools (mysql, mysqldump)".into();
+                    }
                     Ok(f) => Some(f),
                     Err(e) => return e,
                 },

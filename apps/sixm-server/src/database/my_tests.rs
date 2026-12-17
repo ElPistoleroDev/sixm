@@ -373,7 +373,12 @@ impl Live {
                 q
             })
             .collect();
-        let file = format!("{name}.db");
+        // As a script's call would be sent; `group.x` is a group's by its own name.
+        let file = self
+            .engine
+            .settings
+            .file(name)
+            .unwrap_or_else(|_| format!("{name}.db"));
         let lane = owner::shard(&file);
         let ticket = Ticket {
             _admission: None,
@@ -921,4 +926,174 @@ fn mysql_over_tls_checks_who_answers() {
             "{why}"
         );
     }
+}
+
+/// `[database] mysql` and `mysql_resources`, as a server.toml may have them.
+const SHARED_TOML: &str = r#"
+[database]
+mysql = "mysql://site:hunter2@127.0.0.1:3306/website"
+mysql_resources = ["shop", "bank"]
+"#;
+
+#[test]
+fn a_shared_database_is_read_from_server_toml() {
+    let config: crate::config::Config = toml::from_str(SHARED_TOML).unwrap();
+    let settings = config.database;
+    assert!(!format!("{settings:?}").contains("hunter2"));
+    assert_eq!(settings.file("shop"), Ok(my::SHARED.into()));
+    assert_eq!(settings.file("bank"), Ok(my::SHARED.into()));
+    assert_eq!(settings.file("chat"), Ok("chat.db".into()));
+    assert!(settings.shared("shop") && !settings.shared("chat"));
+    // Only the listed resources: the others' files and backups go on.
+    assert_eq!(settings.dialect(), "sqlite");
+    let Mysql(server) = Mysql::shared(settings.mysql.as_ref().unwrap(), None)
+        .ok()
+        .unwrap();
+    assert!(server.shared);
+    assert_eq!(
+        (server.prefix.as_str(), server.owner.get_tcp_port()),
+        ("website", 3306)
+    );
+    // Any existing database's name, not only a prefix's letters.
+    assert!(Mysql::shared(&pg::Url("mysql://u:p@localhost/web-site".into()), None).is_ok());
+    for bad in [
+        "nonsense",
+        "mysql://u:hunter2@localhost",
+        "postgres://u:hunter2@h/d",
+    ] {
+        let why = Mysql::shared(&pg::Url(bad.into()), None).err().unwrap();
+        assert!(
+            why.starts_with("mysql ") && !why.contains("hunter2"),
+            "{why}"
+        );
+    }
+    let engine = Engine::new(PathBuf::new(), settings);
+    assert!(engine.settings.enabled);
+    assert!(
+        engine.settings.daily_backup,
+        "the SQLite files keep their backups"
+    );
+    assert!(engine.owner_console()("db backup shop").contains("mysqldump"));
+}
+
+#[test]
+fn url_and_mysql_together_are_refused() {
+    let mut settings: Settings = toml::from_str(&SHARED_TOML.replace("[database]", "")).unwrap();
+    settings.url = Some(pg::Url("mysql://u:p@localhost/d".into()));
+    let engine = Engine::new(PathBuf::new(), settings);
+    assert!(!engine.settings.enabled);
+    // Listed resources without an address never fall back to files.
+    let settings: Settings = toml::from_str("mysql_resources = [\"shop\"]").unwrap();
+    let s = Live {
+        url: String::new(),
+        engine: Engine::new(PathBuf::new(), settings),
+    };
+    let why = s
+        .send("shop", "scalar", true, &[("SELECT 1", vec![])])
+        .err()
+        .unwrap();
+    assert!(why.contains("mysql_resources needs mysql"), "{why}");
+}
+
+#[test]
+fn mysql_shared_database_is_used_as_it_is() {
+    let Some(owner) = server(|_| {}) else { return };
+    let base = owner.url.split('?').next().unwrap().to_owned();
+    let site = format!("{}_site", base.rsplit_once('/').unwrap().1);
+    owner.owner::<String>(&format!("DROP DATABASE IF EXISTS {}", quote(&site)));
+    owner.owner::<String>(&format!(
+        "CREATE DATABASE {} CHARACTER SET utf8mb4",
+        quote(&site)
+    ));
+    // A table another program made, with a row of its own.
+    owner.owner::<String>(&format!(
+        "CREATE TABLE {}.accounts(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(32), admin BOOLEAN, cash INT)",
+        quote(&site)
+    ));
+    owner.owner::<String>(&format!(
+        "INSERT INTO {}.accounts(name, admin, cash) VALUES('web', 1, 10)",
+        quote(&site)
+    ));
+    let mut settings = Settings::default();
+    // The other program's own user, with rights on its database only.
+    owner.owner::<String>("DROP USER IF EXISTS 't_site'@'%'");
+    owner.owner::<String>("CREATE USER 't_site'@'%' IDENTIFIED BY 'site-only'");
+    owner.owner::<String>(&format!(
+        "GRANT ALL PRIVILEGES ON {}.* TO 't_site'@'%'",
+        exactly(&site)
+    ));
+    let host = base.rsplit_once('@').unwrap().1.rsplit_once('/').unwrap().0;
+    settings.mysql = Some(pg::Url(format!("mysql://t_site:site-only@{host}/{site}")));
+    settings.mysql_resources = vec!["t-shop".into(), "t-bank".into()];
+    settings.run_ms = 400;
+    let s = Live {
+        url: owner.url.clone(),
+        engine: Engine::new(PathBuf::new(), settings),
+    };
+    let ask = |name: &str, kind: &str, sql: &str, values: Vec<SqlValue>| {
+        s.send(name, kind, true, &[(sql, values)])
+    };
+    let Ok(Answer::Rows(rows)) = ask(
+        "t-shop",
+        "query",
+        "SELECT name, admin FROM accounts",
+        vec![],
+    ) else {
+        panic!("rows")
+    };
+    assert!(matches!(rows[0][1].1, Cell::Flag(true)));
+    let Ok(Answer::Count(id)) = ask(
+        "t-bank",
+        "insert",
+        "INSERT INTO accounts(name, cash) VALUES(?, ?)",
+        vec![str("game"), int(5)],
+    ) else {
+        panic!("insert")
+    };
+    assert_eq!(id, 2);
+    // Both resources see the same tables, and a user variable stays one.
+    let Ok(Answer::Scalar(Cell::Plain(total))) = ask(
+        "t-shop",
+        "scalar",
+        "SELECT @total := SUM(cash) FROM accounts",
+        vec![],
+    ) else {
+        panic!("scalar")
+    };
+    assert!(
+        matches!(total, SqlValue::Integer(15) | SqlValue::Real(15.0)),
+        "{total:?}"
+    );
+    // db.* calls are refused, as before; the statement filter and the time stay.
+    let why = s
+        .send("t-shop", "scalar", false, &[("SELECT 1", vec![])])
+        .err()
+        .unwrap();
+    assert!(why.contains("use the MySQL names"), "{why}");
+    assert!(
+        ask("t-shop", "query", "DROP DATABASE mysql", vec![])
+            .err()
+            .unwrap()
+            .starts_with("database action not permitted")
+    );
+    assert!(
+        ask("t-shop", "query", "SELECT SLEEP(30)", vec![])
+            .err()
+            .unwrap()
+            .starts_with("database query timeout")
+    );
+    // Nothing was made for them: no user, no database of their own.
+    for file in ["t-shop.db", "t-bank.db", my::SHARED] {
+        let user = names(file, &owner.prefix()).map_or_else(|_| "none".into(), |n| n.1);
+        let found: Vec<i64> = owner.owner(&format!(
+            "SELECT count(*) FROM mysql.user WHERE user = '{user}'"
+        ));
+        assert_eq!(found, [0], "{file}");
+    }
+    let made: Vec<i64> = owner.owner(
+        "SELECT count(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE '%t-shop%'",
+    );
+    assert_eq!(made, [0]);
+    owner.owner::<String>(&format!("DROP DATABASE {}", quote(&site)));
+    owner.owner::<String>("DROP USER 't_site'@'%'");
 }

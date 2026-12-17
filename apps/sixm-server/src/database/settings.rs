@@ -18,6 +18,10 @@ pub struct Settings {
     open: usize,
     file_bytes: u64,
     groups: BTreeMap<String, Vec<String>>,
+    /// One MySQL or MariaDB database that exists already, shared with other
+    /// programs, for the resources in `mysql_resources` only. Not with `url`.
+    mysql: Option<pg::Url>,
+    mysql_resources: Vec<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -36,6 +40,8 @@ impl Default for Settings {
             open: 64,
             file_bytes: 1 << 30,
             groups: Default::default(),
+            mysql: None,
+            mysql_resources: Vec::new(),
         }
     }
 }
@@ -58,12 +64,19 @@ impl Settings {
             Some(_) => "postgres",
         }
     }
+    /// Whether the resource is on the shared MySQL database (`mysql`).
+    fn shared(&self, name: &str) -> bool {
+        self.mysql_resources.iter().any(|r| r == name)
+    }
     fn file(&self, name: &str) -> DatabaseResult<String> {
         if !self.enabled {
             return Err("database disabled".into());
         }
         if !name_ok(name) {
             return Err("use a lowercase resource name for the database".into());
+        }
+        if self.shared(name) {
+            return Ok(my::SHARED.into());
         }
         let mut file = None;
         for (g, members) in &self.groups {

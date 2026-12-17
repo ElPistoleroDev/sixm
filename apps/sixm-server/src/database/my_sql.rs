@@ -80,7 +80,10 @@ fn comment(b: &[u8], i: usize) -> DatabaseResult<Option<(usize, bool)>> {
     Ok(Some((i + 2 + end + 2, rest[2..].starts_with(b"+"))))
 }
 
-pub(super) fn read(sql: &str) -> DatabaseResult<Statement> {
+/// `given` says which names have a value: those without one are left as
+/// written (a MySQL user variable, `@total`). Without it, every name is a
+/// parameter.
+pub(super) fn read(sql: &str, given: Option<&dyn Fn(&str) -> bool>) -> DatabaseResult<Statement> {
     let b = sql.as_bytes();
     let mut out = String::with_capacity(sql.len() + 16);
     let (mut keys, mut words) = (Vec::<String>::new(), Vec::<String>::new());
@@ -140,10 +143,17 @@ pub(super) fn read(sql: &str) -> DatabaseResult<Statement> {
                     Some(asked.to_string())
                 } else {
                     // Not `:=`, and not a name that starts with a digit.
-                    name.bytes()
+                    let named = name
+                        .bytes()
                         .next()
-                        .is_some_and(|c| !c.is_ascii_digit() && c != b'$')
-                        .then(|| name.to_owned())
+                        .is_some_and(|c| !c.is_ascii_digit() && c != b'$');
+                    if named && given.is_some_and(|given| !given(name)) {
+                        // Copied whole, so that the name isn't read as a word.
+                        out.push_str(&sql[i..end]);
+                        i = end;
+                        continue;
+                    }
+                    named.then(|| name.to_owned())
                 };
                 if let Some(key) = key {
                     keys.push(key);
@@ -226,7 +236,7 @@ mod tests {
                 "1",
             ),
         ] {
-            let got = read(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            let got = read(sql, None).unwrap_or_else(|e| panic!("{sql}: {e}"));
             assert_eq!(
                 (got.sql.as_str(), got.keys.join(",").as_str()),
                 (want, keys),
@@ -246,8 +256,23 @@ mod tests {
             "SELECT /*!50000 1 */",
             "SELECT /*M!100000 1 */",
         ] {
-            assert!(read(bad).is_err(), "{bad}");
+            assert!(read(bad, None).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn mysql_names_leave_user_variables_without_a_value() {
+        let given = |key: &str| matches!(key, "id" | "1");
+        let got = read(
+            "SELECT @total := SUM(cash), @id, :id, ?, @@version FROM t WHERE a = @a",
+            Some(&given),
+        )
+        .unwrap();
+        assert_eq!(
+            got.sql,
+            "SELECT @total := SUM(cash), ?, ?, ?, @@version FROM t WHERE a = @a"
+        );
+        assert_eq!(got.keys, ["id", "id", "1"]);
     }
 
     #[test]
@@ -276,7 +301,7 @@ mod tests {
             "TRUNCATE a",
             "TRUNCATE TABLE a",
         ] {
-            assert!(read(sql).is_ok(), "{sql}");
+            assert!(read(sql, None).is_ok(), "{sql}");
         }
         for sql in [
             "",
@@ -329,7 +354,7 @@ mod tests {
             "; SELECT 1",
             "/*!COMMIT*/ SELECT 1",
         ] {
-            assert!(read(sql).is_err(), "{sql}");
+            assert!(read(sql, None).is_err(), "{sql}");
         }
     }
 
@@ -344,7 +369,7 @@ mod tests {
             ("INSERT INTO a VALUES(1)", false),
             ("SELECT 1", false),
         ] {
-            assert_eq!(read(sql).unwrap().ends, ends, "{sql}");
+            assert_eq!(read(sql, None).unwrap().ends, ends, "{sql}");
         }
     }
 }
