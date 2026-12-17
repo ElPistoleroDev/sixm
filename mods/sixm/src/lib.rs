@@ -174,6 +174,7 @@ mod sky_cam;
 mod killer_cam;
 mod player_alpha;
 mod watch_cam;
+mod fly;
 mod screen_fx;
 mod fx_trace;
 mod world_props;
@@ -397,6 +398,7 @@ fn main(m: Mod, provider: *const ()) {
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
         watch_cam::tick(&ticker);
+        fly::tick(&ticker);
         world_props::tick(&ticker);
         waypoint_probe::tick(&ticker);
         armour_probe::tick(&ticker);
@@ -476,6 +478,7 @@ fn main(m: Mod, provider: *const ()) {
         sky_cam::stop(&unloader);
         killer_cam::stop(&unloader);
         watch_cam::stop(&unloader);
+        fly::stop(&unloader);
         player_alpha::stop(&unloader);
         screen_fx::stop_all(&unloader);
         world_props::stop(&unloader);
