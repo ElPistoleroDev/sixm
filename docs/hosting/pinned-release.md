@@ -13,16 +13,18 @@ release you picked, and it doesn't put the latest release back over it.
 3. On each start (PLAY, INSTALL ONLY, or `launcher.bat` from a command prompt) the launcher:
    - reads the tag from your text file,
    - downloads `SHA256SUMS.txt` and `sixm.dll` from
-     `https://github.com/<repo>/releases/download/<tag>/`,
-   - checks that the SHA-256 of `sixm.dll` is the one `SHA256SUMS.txt` lists,
-   - writes the new file beside the old one and then renames it into place, and keeps the old one as
-     `sixm.dll.before-launcher.bak`.
-4. If `sixm.dll` already matches, nothing is downloaded.
+     `https://github.com/<repo>/releases/download/<tag>/`, and `sixm_host.dll` too when
+     `SHA256SUMS.txt` lists it,
+   - checks that the SHA-256 of each file is the one `SHA256SUMS.txt` lists,
+   - writes each new file beside the old one and then renames it into place, and keeps the old ones as
+     `sixm.dll.before-launcher.bak` and `sixm_host.dll.before-launcher.bak`.
+4. If the files already match, nothing is downloaded.
 
-If anything fails (no network, your text file is down, the release has no `sixm.dll`, the hash doesn't
-match, the game started meanwhile), the launcher says why and starts the game with the `sixm.dll` that is
-already in the mods folder. It never leaves half a file. It never installs the latest release while
-`sixm-pin.json` is there, even when that file can't be read.
+The two DLLs are a pair. If anything fails (no network, your text file is down, the release has no
+`sixm.dll`, a hash doesn't match, the game started meanwhile), the launcher says why and changes neither
+file: the game starts with the `sixm.dll` and `sixm_host.dll` already there. Only when there is no host
+at all does the launcher put in its built-in one, so the game can start. It never leaves half a file. It
+never installs the latest release while `sixm-pin.json` is there, even when that file can't be read.
 
 To change the build for everyone, change the tag in your text file. To go back to the official release,
 delete `sixm-pin.json` (or leave `pin_url` empty).
@@ -56,8 +58,11 @@ refused with a message.
 
 It works for every runner the launcher knows, VODKA included: the DLL goes to the same mods folder the
 launcher uses for the official release (with VODKA, its extra mods folder if one is set, else `mods` next
-to `vodka.exe`). The launcher still installs the `sixm_host.dll` built into it; the pin changes only
-`sixm.dll`.
+to `vodka.exe`). The host goes where the launcher always puts it.
+
+If the release lists `sixm_host.dll`, that host is installed and the launcher's built-in host is not put
+over it. If the release has no host, the launcher installs its built-in host, as it does without a pin.
+Test builds from `test-build/**` branches ship their own host, so use those as they are.
 
 ## What the check proves, and what it doesn't
 

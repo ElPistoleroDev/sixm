@@ -2,13 +2,15 @@
 //!
 //! With `sixm-pin.json` beside `sixm-launcher.exe`, every start asks the
 //! operator's pin URL which release tag to use (plain text, such as
-//! `test-61`), downloads that release's `sixm.dll` and `SHA256SUMS.txt` from
-//! `github.com/<repo>/releases/download/<tag>/`, and installs the DLL only when
-//! its SHA-256 is the one the list gives. Anything that goes wrong leaves the
-//! `sixm.dll` already in the mods folder as it is, and the game still starts.
+//! `test-61`), downloads that release's `SHA256SUMS.txt`, `sixm.dll` and, when
+//! the list names one, `sixm_host.dll` from
+//! `github.com/<repo>/releases/download/<tag>/`, and installs them only when
+//! each SHA-256 is the one the list gives. The two DLLs are a pair: anything
+//! that goes wrong leaves both files already there as they are, and the game
+//! still starts.
 //!
-//! The list comes from the same release as the DLL, so it shows the file
-//! arrived whole, not who made it. The signed official update (`update` in
+//! The list comes from the same release as the DLLs, so it shows the files
+//! arrived whole, not who made them. The signed official update (`update` in
 //! main.rs) is untouched; this path runs only when an operator's file asks
 //! for it, and then that update is skipped.
 
@@ -25,6 +27,7 @@ pub const FILE: &str = "sixm-pin.json";
 /// Where releases come from when the file names no `repo`.
 pub const DEFAULT_REPO: &str = "ElPistoleroDev/sixm";
 const DLL: &str = "sixm.dll";
+const HOST: &str = "sixm_host.dll";
 const SUMS: &str = "SHA256SUMS.txt";
 const TAG_LIMIT: u64 = 256;
 const SUMS_LIMIT: u64 = 64 * 1024;
@@ -114,9 +117,9 @@ pub fn parse_tag(bytes: &[u8]) -> Result<String, String> {
 }
 
 /// `file`'s SHA-256 in a `SHA256SUMS.txt` (`<hex> *name` or `<hex>  name`
-/// lines), in lower case. `None` when it isn't listed, or is listed twice
-/// with different hashes.
-pub fn parse_sums(bytes: &[u8], file: &str) -> Option<String> {
+/// lines), in lower case; `None` when the list doesn't name it. A line for it
+/// that isn't a hash, or two lines with different hashes, is an error.
+pub fn listed(bytes: &[u8], file: &str) -> Result<Option<String>, String> {
     let text = if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
         // Windows PowerShell writes UTF-16 unless told otherwise.
         let units: Vec<u16> = rest
@@ -125,10 +128,10 @@ pub fn parse_sums(bytes: &[u8], file: &str) -> Option<String> {
             .iter()
             .map(|c| u16::from_le_bytes(*c))
             .collect();
-        String::from_utf16(&units).ok()?
+        String::from_utf16(&units).map_err(|_| format!("{SUMS} is not text"))?
     } else {
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-        String::from_utf8(bytes.to_vec()).ok()?
+        String::from_utf8(bytes.to_vec()).map_err(|_| format!("{SUMS} is not text"))?
     };
     let mut found: Option<String> = None;
     for line in text.lines() {
@@ -141,15 +144,17 @@ pub fn parse_sums(bytes: &[u8], file: &str) -> Option<String> {
             continue;
         }
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
+            return Err(format!("{SUMS} has no proper hash for {file}"));
         }
         let hash = hash.to_ascii_lowercase();
         match &found {
-            Some(seen) if *seen != hash => return None,
+            Some(seen) if *seen != hash => {
+                return Err(format!("{SUMS} lists {file} twice, with different hashes"));
+            }
             _ => found = Some(hash),
         }
     }
-    found
+    Ok(found)
 }
 
 /// `github.com/<repo>/releases/download/<tag>/<file>`: never the API, which
@@ -158,73 +163,143 @@ pub fn release_url(repo: &str, tag: &str, file: &str) -> String {
     format!("https://github.com/{repo}/releases/download/{tag}/{file}")
 }
 
+/// The release a pin named.
+#[derive(Debug, PartialEq)]
+pub struct Release {
+    pub tag: String,
+    /// It has its own `sixm_host.dll`, which is now in place: the launcher's
+    /// embedded host must not go over it.
+    pub host: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// The pinned build was downloaded, checked and put in place.
-    Installed(String),
-    /// `sixm.dll` already is the pinned build.
-    Current(String),
-    /// Something failed; the `sixm.dll` that was there is left as it is.
+    /// The pinned files were downloaded, checked and put in place.
+    Installed(Release),
+    /// They already were in place.
+    Current(Release),
+    /// Something failed; `sixm.dll` and `sixm_host.dll` are left as they were.
     Kept(String),
 }
 
-/// Puts the pinned release's `sixm.dll` in `mods`. `fetch(url, most)` gets
-/// at most `most` bytes. Never fails: a problem is an [`Outcome::Kept`].
+/// Puts the pinned release's `sixm.dll` in `mods`, and its `sixm_host.dll`
+/// (if it has one) in `host_dir`. `fetch(url, most)` gets at most `most`
+/// bytes. Never fails: a problem is an [`Outcome::Kept`].
 pub fn install(
     pin: &Pin,
     mods: &Path,
+    host_dir: &Path,
     fetch: impl Fn(&str, u64) -> Result<Vec<u8>, String>,
     game_is_running: impl Fn() -> Result<bool, String>,
 ) -> Outcome {
-    match try_install(pin, mods, fetch, game_is_running) {
+    match try_install(pin, mods, host_dir, fetch, game_is_running) {
         Ok(o) => o,
         Err(e) => Outcome::Kept(e),
     }
 }
 
+/// One file of the release, where it goes, and what is there now.
+struct Part {
+    name: &'static str,
+    dest: PathBuf,
+    want: String,
+    old: Option<Vec<u8>>,
+    new: Vec<u8>,
+}
+
 fn try_install(
     pin: &Pin,
     mods: &Path,
+    host_dir: &Path,
     fetch: impl Fn(&str, u64) -> Result<Vec<u8>, String>,
     game_is_running: impl Fn() -> Result<bool, String>,
 ) -> Result<Outcome, String> {
     let tag = parse_tag(&fetch(&pin.url, TAG_LIMIT).map_err(|e| format!("pin URL: {e}"))?)?;
     let sums = fetch(&release_url(&pin.repo, &tag, SUMS), SUMS_LIMIT)
         .map_err(|e| format!("{SUMS} of {tag}: {e}"))?;
-    let want = parse_sums(&sums, DLL)
-        .ok_or_else(|| format!("{SUMS} of {tag} has no single hash for {DLL}"))?;
-    fs::create_dir_all(mods).map_err(|e| format!("{}: {e}", mods.display()))?;
-    let _lock = lock(mods)?;
-    let target = mods.join(DLL);
-    let old = match read(&target, DLL_LIMIT) {
-        Ok(b) => Some(b),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("cannot read the existing {DLL}: {e}")),
+    let dll = listed(&sums, DLL)
+        .map_err(|e| format!("{e} ({tag})"))?
+        .ok_or_else(|| format!("{SUMS} of {tag} lists no {DLL}"))?;
+    let host = listed(&sums, HOST).map_err(|e| format!("{e} ({tag})"))?;
+    let release = Release {
+        tag,
+        host: host.is_some(),
     };
-    if old.as_deref().map(sha256_hex).as_ref() == Some(&want) {
-        return Ok(Outcome::Current(tag));
+    let mut wanted = vec![(DLL, mods, dll)];
+    if let Some(hash) = host {
+        wanted.push((HOST, host_dir, hash));
     }
-    let dll = fetch(&release_url(&pin.repo, &tag, DLL), DLL_LIMIT)
-        .map_err(|e| format!("{DLL} of {tag}: {e}"))?;
-    let got = sha256_hex(&dll);
-    if got != want {
-        return Err(format!(
-            "{DLL} of {tag} does not match {SUMS} (got {got}, listed {want})"
-        ));
+    let mut locks = Vec::new();
+    let mut parts = Vec::new();
+    for (name, dir, want) in wanted {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !locks.iter().any(|(d, _)| *d == dir) {
+            locks.push((dir, lock(dir)?));
+        }
+        let dest = dir.join(name);
+        let old = match read(&dest, DLL_LIMIT) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("cannot read the existing {name}: {e}")),
+        };
+        if old.as_deref().map(sha256_hex).as_ref() != Some(&want) {
+            parts.push(Part {
+                name,
+                dest,
+                want,
+                old,
+                new: Vec::new(),
+            });
+        }
     }
-    if !dll.starts_with(b"MZ") {
-        return Err(format!("{DLL} of {tag} is not a Windows DLL"));
+    if parts.is_empty() {
+        return Ok(Outcome::Current(release));
+    }
+    let tag = &release.tag;
+    // Every file is downloaded and checked before any is written.
+    for part in &mut parts {
+        let name = part.name;
+        let bytes = fetch(&release_url(&pin.repo, tag, name), DLL_LIMIT)
+            .map_err(|e| format!("{name} of {tag}: {e}"))?;
+        let got = sha256_hex(&bytes);
+        if got != part.want {
+            return Err(format!(
+                "{name} of {tag} does not match {SUMS} (got {got}, listed {})",
+                part.want
+            ));
+        }
+        if !bytes.starts_with(b"MZ") {
+            return Err(format!("{name} of {tag} is not a Windows DLL"));
+        }
+        part.new = bytes;
     }
     if game_is_running()? {
         return Err("the game started during the download".into());
     }
-    if let Some(bytes) = old {
-        atomic(&mods.join("sixm.dll.before-launcher.bak"), &bytes)
-            .map_err(|e| format!("could not back up {DLL}: {e}"))?;
+    for (i, part) in parts.iter().enumerate() {
+        if let Err(e) = put(part) {
+            // Don't leave a new client with an old host, or the other way.
+            for done in &parts[..i] {
+                let _ = match &done.old {
+                    Some(old) => atomic(&done.dest, old),
+                    None => fs::remove_file(&done.dest),
+                };
+            }
+            return Err(e);
+        }
     }
-    // Written beside it, then renamed over it: never half a DLL.
-    atomic(&target, &dll).map_err(|e| format!("could not install {DLL}: {e}"))?;
-    Ok(Outcome::Installed(tag))
+    Ok(Outcome::Installed(release))
+}
+
+/// Backs up what is there, then writes beside it and renames it over it:
+/// never half a DLL.
+fn put(part: &Part) -> Result<(), String> {
+    let name = part.name;
+    if let Some(old) = &part.old {
+        atomic(&part.dest.with_extension("dll.before-launcher.bak"), old)
+            .map_err(|e| format!("could not back up {name}: {e}"))?;
+    }
+    atomic(&part.dest, &part.new).map_err(|e| format!("could not install {name}: {e}"))
 }
 
 /// The same lock as the official update takes, so two launchers don't write
@@ -271,34 +346,57 @@ pub fn fetch(url: &str, most: u64) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Installs the pin, telling the player what happened. Returns whether a pin
-/// file is there (and so the official update must be skipped). A file that
-/// can't be used is said, and the DLL in place is kept: the operator chose
-/// not to follow the official release, so that isn't put in instead.
+/// What the launcher does after [`run`].
+#[derive(Debug, PartialEq)]
+pub enum Pinned {
+    /// No pin: the official update and the embedded host, as ever.
+    Off,
+    /// The pinned release's own host is in place: leave it.
+    OwnHost,
+    /// The pinned release has no host: the embedded one goes in.
+    EmbeddedHost,
+    /// The pin failed: both files stay. The embedded host goes in only where
+    /// there is none at all, so the game can start.
+    Kept,
+}
+
+/// Installs the pin, telling the player what happened. Without a pin file the
+/// official update runs as before. A file that can't be used is said, and the
+/// DLLs in place are kept: the operator chose not to follow the official
+/// release, so that isn't put in instead.
 pub fn run(
     launcher_dir: Option<PathBuf>,
     mods: &Path,
+    host_dir: &Path,
     game_is_running: impl Fn() -> Result<bool, String>,
-) -> bool {
+) -> Pinned {
     let pin = match launcher_dir.as_deref().map(load).transpose() {
         Ok(Some(Some(pin))) => pin,
-        Ok(_) => return false,
+        Ok(_) => return Pinned::Off,
         Err(e) => {
-            say!("{e}. Starting with the sixm.dll already in the mods folder.");
-            return true;
+            say!("{e}. Starting with the SixM files already in the mods folder.");
+            return Pinned::Kept;
         }
     };
     say!("Checking the release pinned by {FILE} ({})...", pin.repo);
-    match install(&pin, mods, fetch, game_is_running) {
-        Outcome::Installed(tag) => {
-            say!("SixM from release {tag} verified against {SUMS} and installed.")
+    let (release, done) = match install(&pin, mods, host_dir, fetch, game_is_running) {
+        Outcome::Installed(r) => (r, "verified against SHA256SUMS.txt and installed"),
+        Outcome::Current(r) => (r, "already installed"),
+        Outcome::Kept(why) => {
+            say!(
+                "Pinned release not installed ({why}). Starting with the SixM files already in the mods folder."
+            );
+            return Pinned::Kept;
         }
-        Outcome::Current(tag) => say!("SixM from release {tag} is already installed."),
-        Outcome::Kept(why) => say!(
-            "Pinned release not installed ({why}). Starting with the sixm.dll already in the mods folder."
-        ),
+    };
+    let tag = &release.tag;
+    if release.host {
+        say!("SixM and its host from release {tag}: {done}.");
+        Pinned::OwnHost
+    } else {
+        say!("SixM from release {tag}: {done}. The release has no host: using the launcher's.");
+        Pinned::EmbeddedHost
     }
-    true
 }
 
 #[cfg(test)]
@@ -307,6 +405,7 @@ mod tests {
     use std::cell::RefCell;
 
     const SAMPLE: &[u8] = b"MZ pinned build";
+    const HOST_SAMPLE: &[u8] = b"MZ pinned host";
 
     fn pin() -> Pin {
         Pin {
@@ -314,17 +413,18 @@ mod tests {
             repo: "owner/sixm".into(),
         }
     }
-    fn sums_for(bytes: &[u8]) -> Vec<u8> {
-        format!(
-            "{} *sixm.dll\r\n{} *sixm_host.dll\r\n",
-            sha256_hex(bytes).to_uppercase(),
-            sha256_hex(b"host")
-        )
-        .into_bytes()
+    /// A `SHA256SUMS.txt` as the test-build workflow writes it.
+    fn sums_for(dll: &[u8], host: Option<&[u8]>) -> Vec<u8> {
+        let mut text = format!("{} *sixm.dll\r\n", sha256_hex(dll).to_uppercase());
+        if let Some(host) = host {
+            text += &format!("{} *sixm_host.dll\r\n", sha256_hex(host).to_uppercase());
+        }
+        text.into_bytes()
     }
+    type Answers<'a> = [(&'a str, Result<Vec<u8>, String>)];
     /// A fake network: URL → answer. Records what was asked for.
     fn net<'a>(
-        answers: &'a [(&'a str, Result<Vec<u8>, String>)],
+        answers: &'a Answers<'a>,
         asked: &'a RefCell<Vec<String>>,
     ) -> impl Fn(&str, u64) -> Result<Vec<u8>, String> + 'a {
         move |url, _| {
@@ -338,6 +438,38 @@ mod tests {
     const TAG_URL: &str = "https://example.org/live.txt";
     const SUMS_URL: &str = "https://github.com/owner/sixm/releases/download/test-61/SHA256SUMS.txt";
     const DLL_URL: &str = "https://github.com/owner/sixm/releases/download/test-61/sixm.dll";
+    const HOST_URL: &str = "https://github.com/owner/sixm/releases/download/test-61/sixm_host.dll";
+
+    /// A mods folder with the official client and host in it.
+    fn folder() -> (tempfile::TempDir, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let mods = t.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        fs::write(mods.join("sixm.dll"), b"MZ official").unwrap();
+        fs::write(mods.join("sixm_host.dll"), b"MZ official host").unwrap();
+        (t, mods)
+    }
+    fn unchanged(mods: &Path) {
+        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), b"MZ official");
+        assert_eq!(
+            fs::read(mods.join("sixm_host.dll")).unwrap(),
+            b"MZ official host"
+        );
+        // Nothing half-written or backed up is left beside them.
+        let mut names: Vec<_> = fs::read_dir(mods)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != ".sixm-launcher.lock")
+            .collect();
+        names.sort();
+        assert_eq!(names, ["sixm.dll", "sixm_host.dll"]);
+    }
+    fn tag(host: bool) -> Release {
+        Release {
+            tag: "test-61".into(),
+            host,
+        }
+    }
 
     #[test]
     fn tags() {
@@ -369,28 +501,35 @@ mod tests {
     fn sums() {
         let a = "a".repeat(64);
         let b = "B".repeat(64);
-        let text = format!("{a} *sixm_host.dll\r\n{b} *sixm.dll\r\n");
+        let text =
+            format!("{a} *sixm_host.dll\r\n{b} *sixm.dll\r\n{a} *SixM-Windows-Launcher.zip\r\n");
         assert_eq!(
-            parse_sums(text.as_bytes(), "sixm.dll"),
-            Some("b".repeat(64))
+            listed(text.as_bytes(), "sixm.dll"),
+            Ok(Some("b".repeat(64)))
         );
         assert_eq!(
-            parse_sums(format!("{b}  sixm.dll\n").as_bytes(), "sixm.dll"),
-            Some("b".repeat(64))
+            listed(text.as_bytes(), "sixm_host.dll"),
+            Ok(Some(a.clone()))
+        );
+        assert_eq!(
+            listed(format!("{b}  sixm.dll\n").as_bytes(), "sixm.dll"),
+            Ok(Some("b".repeat(64)))
         );
         // UTF-16 with a byte-order mark, as Windows PowerShell writes it.
         let mut wide = vec![0xff, 0xfe];
         wide.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(parse_sums(&wide, "sixm.dll"), Some("b".repeat(64)));
+        assert_eq!(listed(&wide, "sixm.dll"), Ok(Some("b".repeat(64))));
+        // Not named: none.
         assert_eq!(
-            parse_sums(format!("{a} *sixm.dll.bak\n").as_bytes(), "sixm.dll"),
-            None
+            listed(format!("{a} *sixm.dll.bak\n").as_bytes(), "sixm.dll"),
+            Ok(None)
         );
-        assert_eq!(parse_sums(b"", "sixm.dll"), None);
-        assert_eq!(parse_sums(b"abc *sixm.dll\n", "sixm.dll"), None);
-        // Two different hashes for one file: trust neither.
+        assert_eq!(listed(b"", "sixm.dll"), Ok(None));
+        assert_eq!(listed(text.as_bytes(), "other.dll"), Ok(None));
+        // Named, but not usable: an error.
+        assert!(listed(b"abc *sixm.dll\n", "sixm.dll").is_err());
         let twice = format!("{a} *sixm.dll\n{b} *sixm.dll\n");
-        assert_eq!(parse_sums(twice.as_bytes(), "sixm.dll"), None);
+        assert!(listed(twice.as_bytes(), "sixm.dll").is_err());
     }
 
     #[test]
@@ -427,41 +566,116 @@ mod tests {
     }
 
     #[test]
-    fn installs_the_pinned_build_when_it_matches() {
-        let t = tempfile::tempdir().unwrap();
-        let mods = t.path().join("mods");
-        fs::create_dir(&mods).unwrap();
-        fs::write(mods.join("sixm.dll"), b"MZ official").unwrap();
+    fn installs_client_and_host_of_the_release() {
+        let (_t, mods) = folder();
         let answers = [
             (TAG_URL, Ok(b"test-61\n".to_vec())),
-            (SUMS_URL, Ok(sums_for(SAMPLE))),
+            (SUMS_URL, Ok(sums_for(SAMPLE, Some(HOST_SAMPLE)))),
             (DLL_URL, Ok(SAMPLE.to_vec())),
+            (HOST_URL, Ok(HOST_SAMPLE.to_vec())),
         ];
         let asked = RefCell::new(Vec::new());
-        let got = install(&pin(), &mods, net(&answers, &asked), || Ok(false));
-        assert_eq!(got, Outcome::Installed("test-61".into()));
+        let got = install(&pin(), &mods, &mods, net(&answers, &asked), || Ok(false));
+        assert_eq!(got, Outcome::Installed(tag(true)));
         assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), SAMPLE);
+        assert_eq!(fs::read(mods.join("sixm_host.dll")).unwrap(), HOST_SAMPLE);
         assert_eq!(
             fs::read(mods.join("sixm.dll.before-launcher.bak")).unwrap(),
             b"MZ official"
         );
+        assert_eq!(
+            fs::read(mods.join("sixm_host.dll.before-launcher.bak")).unwrap(),
+            b"MZ official host"
+        );
         assert!(asked.borrow().iter().all(|u| !u.contains("api.github.com")));
-        // Next start: the DLL is not downloaded again.
+        // Next start: nothing is downloaded again.
         asked.borrow_mut().clear();
-        let again = install(&pin(), &mods, net(&answers, &asked), || {
+        let again = install(&pin(), &mods, &mods, net(&answers, &asked), || {
             panic!("nothing to install")
         });
-        assert_eq!(again, Outcome::Current("test-61".into()));
-        assert!(!asked.borrow().iter().any(|u| u == DLL_URL));
+        assert_eq!(again, Outcome::Current(tag(true)));
+        assert_eq!(*asked.borrow(), [TAG_URL, SUMS_URL]);
     }
 
     #[test]
-    fn any_failure_keeps_the_dll_that_was_there() {
-        let wrong = [
-            // Hash mismatch.
+    fn the_host_goes_to_the_host_folder() {
+        let (t, mods) = folder();
+        let host_dir = t.path().join("runner mods");
+        let answers = [
+            (TAG_URL, Ok(b"test-61".to_vec())),
+            (SUMS_URL, Ok(sums_for(SAMPLE, Some(HOST_SAMPLE)))),
+            (DLL_URL, Ok(SAMPLE.to_vec())),
+            (HOST_URL, Ok(HOST_SAMPLE.to_vec())),
+        ];
+        let asked = RefCell::new(Vec::new());
+        let got = install(&pin(), &mods, &host_dir, net(&answers, &asked), || {
+            Ok(false)
+        });
+        assert_eq!(got, Outcome::Installed(tag(true)));
+        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), SAMPLE);
+        assert_eq!(
+            fs::read(host_dir.join("sixm_host.dll")).unwrap(),
+            HOST_SAMPLE
+        );
+        assert_eq!(
+            fs::read(mods.join("sixm_host.dll")).unwrap(),
+            b"MZ official host"
+        );
+    }
+
+    #[test]
+    fn a_release_without_a_host_leaves_the_host_to_the_launcher() {
+        let (_t, mods) = folder();
+        let answers = [
+            (TAG_URL, Ok(b"test-61".to_vec())),
+            (SUMS_URL, Ok(sums_for(SAMPLE, None))),
+            (DLL_URL, Ok(SAMPLE.to_vec())),
+        ];
+        let asked = RefCell::new(Vec::new());
+        let got = install(&pin(), &mods, &mods, net(&answers, &asked), || Ok(false));
+        assert_eq!(got, Outcome::Installed(tag(false)));
+        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), SAMPLE);
+        assert_eq!(
+            fs::read(mods.join("sixm_host.dll")).unwrap(),
+            b"MZ official host"
+        );
+        assert!(!asked.borrow().iter().any(|u| u == HOST_URL));
+    }
+
+    #[test]
+    fn any_failure_keeps_both_files() {
+        let tag_ok = || (TAG_URL, Ok(b"test-61".to_vec()));
+        let wrong: Vec<Vec<(&str, Result<Vec<u8>, String>)>> = vec![
+            // The client doesn't match its hash.
             vec![
-                (TAG_URL, Ok(b"test-61".to_vec())),
-                (SUMS_URL, Ok(sums_for(b"MZ something else"))),
+                tag_ok(),
+                (
+                    SUMS_URL,
+                    Ok(sums_for(b"MZ something else", Some(HOST_SAMPLE))),
+                ),
+                (DLL_URL, Ok(SAMPLE.to_vec())),
+                (HOST_URL, Ok(HOST_SAMPLE.to_vec())),
+            ],
+            // The host doesn't match its hash: the good client isn't put in either.
+            vec![
+                tag_ok(),
+                (SUMS_URL, Ok(sums_for(SAMPLE, Some(b"MZ another host")))),
+                (DLL_URL, Ok(SAMPLE.to_vec())),
+                (HOST_URL, Ok(HOST_SAMPLE.to_vec())),
+            ],
+            // The host is listed but missing from the release.
+            vec![
+                tag_ok(),
+                (SUMS_URL, Ok(sums_for(SAMPLE, Some(HOST_SAMPLE)))),
+                (DLL_URL, Ok(SAMPLE.to_vec())),
+            ],
+            // A host line that isn't a hash.
+            vec![
+                tag_ok(),
+                (
+                    SUMS_URL,
+                    Ok([sums_for(SAMPLE, None), b"xyz *sixm_host.dll\n".to_vec()].concat()),
+                ),
                 (DLL_URL, Ok(SAMPLE.to_vec())),
             ],
             // A tag that would leave the release folder.
@@ -469,78 +683,72 @@ mod tests {
             // The pin URL is down.
             vec![(TAG_URL, Err("connection refused".into()))],
             // No SHA256SUMS.txt.
+            vec![tag_ok(), (DLL_URL, Ok(SAMPLE.to_vec()))],
+            // No sixm.dll in the list.
             vec![
-                (TAG_URL, Ok(b"test-61".to_vec())),
-                (DLL_URL, Ok(SAMPLE.to_vec())),
+                tag_ok(),
+                (
+                    SUMS_URL,
+                    Ok(format!("{} *sixm_host.dll\n", sha256_hex(HOST_SAMPLE)).into_bytes()),
+                ),
             ],
             // No sixm.dll in the release.
-            vec![
-                (TAG_URL, Ok(b"test-61".to_vec())),
-                (SUMS_URL, Ok(sums_for(SAMPLE))),
-            ],
+            vec![tag_ok(), (SUMS_URL, Ok(sums_for(SAMPLE, None)))],
             // Listed, but not a DLL.
             vec![
-                (TAG_URL, Ok(b"test-61".to_vec())),
-                (SUMS_URL, Ok(sums_for(b"text"))),
+                tag_ok(),
+                (SUMS_URL, Ok(sums_for(b"text", None))),
                 (DLL_URL, Ok(b"text".to_vec())),
             ],
         ];
         for answers in &wrong {
-            let t = tempfile::tempdir().unwrap();
-            let mods = t.path().join("mods");
-            fs::create_dir(&mods).unwrap();
-            fs::write(mods.join("sixm.dll"), b"MZ official").unwrap();
+            let (_t, mods) = folder();
             let asked = RefCell::new(Vec::new());
-            let got = install(&pin(), &mods, net(answers, &asked), || Ok(false));
+            let got = install(&pin(), &mods, &mods, net(answers, &asked), || Ok(false));
             assert!(matches!(got, Outcome::Kept(_)), "{got:?}");
-            assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), b"MZ official");
-            // Nothing half-written is left beside it.
-            let names: Vec<_> = fs::read_dir(&mods)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .filter(|n| n != ".sixm-launcher.lock")
-                .collect();
-            assert_eq!(names, ["sixm.dll"], "{got:?}");
+            unchanged(&mods);
         }
     }
 
     #[test]
-    fn a_game_started_meanwhile_keeps_the_dll() {
-        let t = tempfile::tempdir().unwrap();
-        let mods = t.path().join("mods");
-        fs::create_dir(&mods).unwrap();
-        fs::write(mods.join("sixm.dll"), b"MZ official").unwrap();
+    fn a_game_started_meanwhile_keeps_both_files() {
+        let (_t, mods) = folder();
         let answers = [
             (TAG_URL, Ok(b"test-61".to_vec())),
-            (SUMS_URL, Ok(sums_for(SAMPLE))),
+            (SUMS_URL, Ok(sums_for(SAMPLE, Some(HOST_SAMPLE)))),
             (DLL_URL, Ok(SAMPLE.to_vec())),
+            (HOST_URL, Ok(HOST_SAMPLE.to_vec())),
         ];
         let asked = RefCell::new(Vec::new());
-        let got = install(&pin(), &mods, net(&answers, &asked), || Ok(true));
+        let got = install(&pin(), &mods, &mods, net(&answers, &asked), || Ok(true));
         assert!(matches!(got, Outcome::Kept(_)));
-        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), b"MZ official");
+        unchanged(&mods);
     }
 
     #[test]
     fn without_the_file_nothing_is_pinned() {
         let t = tempfile::tempdir().unwrap();
         let mods = t.path().join("mods");
+        let no = || -> Result<bool, String> { panic!("no install") };
         // No sixm-pin.json: the official update runs, as before.
-        assert!(!run(Some(t.path().to_owned()), &mods, || panic!(
-            "no install"
-        )));
-        assert!(!run(None, &mods, || panic!("no install")));
+        assert_eq!(
+            run(Some(t.path().to_owned()), &mods, &mods, no),
+            Pinned::Off
+        );
+        assert_eq!(run(None, &mods, &mods, no), Pinned::Off);
         // An empty pin_url is the same as no file.
         fs::write(t.path().join(FILE), b"{\"pin_url\":\"\"}").unwrap();
-        assert!(!run(Some(t.path().to_owned()), &mods, || panic!(
-            "no install"
-        )));
+        assert_eq!(
+            run(Some(t.path().to_owned()), &mods, &mods, no),
+            Pinned::Off
+        );
         assert!(!mods.exists());
-        // A broken file still skips the official update: the DLL in place is kept.
+        // A broken file still skips the official update: the DLLs in place are kept.
         fs::write(t.path().join(FILE), b"{\"pin_url\":\"http://x\"}").unwrap();
-        assert!(run(Some(t.path().to_owned()), &mods, || panic!(
-            "no install"
-        )));
+        assert_eq!(
+            run(Some(t.path().to_owned()), &mods, &mods, no),
+            Pinned::Kept
+        );
         assert!(!mods.exists());
     }
 }

@@ -67,9 +67,10 @@ A RELEASE CHOSEN BY YOUR SERVER
 If your server gave you this launcher with a file named sixm-pin.json
 next to sixm-launcher.exe, the launcher installs the SixM build that
 server picked, not the latest release. It asks the server's address in
-that file which release to use, downloads its sixm.dll from GitHub and
-checks it against that release's SHA256SUMS.txt. If that fails, it says
-why and starts with the sixm.dll you already have. Delete sixm-pin.json
+that file which release to use, downloads its sixm.dll (and its
+sixm_host.dll, if it has one) from GitHub and checks them against that
+release's SHA256SUMS.txt. If that fails, it says why and starts with the
+files you already have. Delete sixm-pin.json
 to go back to the latest release. Server operators: see
 docs/hosting/pinned-release.md in the SixM source.
 Neo defaults to its own installation's data/cache and an isolated SixM
