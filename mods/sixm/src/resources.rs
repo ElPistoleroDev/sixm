@@ -872,6 +872,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::car_lights::release(name);
     crate::player_alpha::release(name);
     crate::watch_cam::release(name);
+    crate::fixed_cam::release(name);
     crate::screen_fx::release(name);
     crate::world_props::release(name);
     crate::scene_objects::release(name);
@@ -892,6 +893,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::car_lights::release(name);
     crate::player_alpha::release(name);
     crate::watch_cam::release(name);
+    crate::fixed_cam::release(name);
     crate::screen_fx::release(name);
     crate::world_props::release(name);
     crate::scene_objects::release(name);
@@ -2862,6 +2864,39 @@ impl Runtime {
             Ok(true)
         })?;
         vm.function("camera", "watching", move |_, ()| Ok(crate::watch_cam::watched()))?;
+        // The view held still at a place (a login screen over the city).
+        let owner = b.name.clone();
+        vm.function("camera", "fixed", move |_, args: mlua::Variadic<Option<f32>>| {
+            let arg = |i: usize| args.get(i).copied().flatten();
+            let spot = match (arg(0), arg(1), arg(2), arg(3), arg(4)) {
+                _ if (0..6).all(|i| arg(i).is_none()) => None,
+                (Some(x), Some(y), Some(z), Some(pitch), Some(heading)) => Some(
+                    crate::fixed_cam::spot(x, y, z, pitch, heading, arg(5))
+                        .map_err(mlua::Error::runtime)?,
+                ),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "camera.fixed: x, y, z, pitch and heading, or nothing",
+                    ));
+                }
+            };
+            crate::fixed_cam::ask(&owner, spot);
+            Ok(true)
+        })?;
+        let mm = m.clone();
+        vm.function("camera", "view", move |lua, ()| {
+            let Some((x, y, z, pitch, heading, fov)) = crate::fixed_cam::view(&mm) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("x", x)?;
+            t.set("y", y)?;
+            t.set("z", z)?;
+            t.set("pitch", pitch)?;
+            t.set("heading", heading)?;
+            t.set("fov", fov)?;
+            Ok(Some(t))
+        })?;
         // The game's full screen effects, by tag.
         let (owner, mm) = (b.name.clone(), m.clone());
         vm.function("screen", "effect", move |_, name: String| {
