@@ -45,7 +45,7 @@ url="postgres://sixm:password@localhost/sixm"
 ```
 The role in `url` needs the database and the right to make roles: `CREATE ROLE sixm LOGIN CREATEROLE PASSWORD '...'` and `CREATE DATABASE sixm OWNER sixm`. Each resource gets a schema (`res_name`, or `group_name` for a group) and a role that reaches only that schema. To a server on another machine the connection is always TLS with a checked certificate, unless the address ends in `?sslmode=disable`. An address that can't be used disables the database; SixM never falls back to files. No existing data is moved.
 
-The `db` calls, their callbacks and the limits are the same, except `file_bytes`: PostgreSQL's owner sets the space. SQL is PostgreSQL's, so a resource for both asks `db.dialect` (`"sqlite"` or `"postgres"`). What differs:
+The `db` calls, their callbacks and the limits are the same, except `file_bytes`: PostgreSQL's owner sets the space. SQL is PostgreSQL's, so a resource for both asks `db.dialect` (`"sqlite"`, `"postgres"` or `"mysql"`). What differs:
 
 - Parameters may be `?`, `?1`, `:name`, `@name` or `$1`, one kind at a time. Write `??` for the jsonb operator `?`.
 - `db.insert` answers the first column of `RETURNING`. Without it, one new row answers the last number a counter gave, and several rows are refused.
@@ -55,9 +55,38 @@ The `db` calls, their callbacks and the limits are the same, except `file_bytes`
 - MySQL names (`MySQL.*`, `oxmysql`) answer an error.
 - The `db` console commands and daily backups are for SQLite files. Back up with `pg_dump`.
 
+## MySQL or MariaDB instead of SQLite files
+
+For an owner who already runs MySQL 8 or MariaDB 10.6 or later, or wants its tools. Without `url`, nothing changes.
+```toml
+[database]
+url="mysql://sixm:password@localhost/sixm"
+# url="mariadb://sixm:password@db.example.com:3306/sixm"   # the same
+# ca="authority.pem"  # when the server's certificate is not from a public authority
+```
+The name at the end of `url` starts the name of each resource's database: `sixm_res_name`, or `sixm_group_name` for a group, 64 characters at most. Each resource also gets a user of its own (`sixm_` and 24 letters and digits) that reaches only its database, with a new password each time it connects. So the user in `url` makes databases and users:
+```sql
+CREATE USER 'sixm'@'localhost' IDENTIFIED BY '...';
+GRANT CREATE USER ON *.* TO 'sixm'@'localhost';
+GRANT ALL PRIVILEGES ON `sixm\_%`.* TO 'sixm'@'localhost' WITH GRANT OPTION;
+```
+The resources' users are made for `'%'`, any host: the password is long, random and new each time. A user that has other rights (given by hand, or a role) stops its resource with an error. To a server on another machine the connection is always TLS with a checked certificate, unless the address ends in `?sslmode=disable`. An address that can't be used disables the database; SixM never falls back to files. No existing data is moved: to bring a FiveM database over, put the resources that used it in one [group](#server-resource-database) and load the export into that group's database with MySQL's own tools.
+
+The `db` calls, their callbacks and the limits are the same, except `file_bytes`: MySQL's owner sets the space. SQL is MySQL's (`db.dialect` is `"mysql"`). What differs:
+
+- Parameters may be `?`, `?1`, `:name` or `@name`. `@name` is always a parameter, not a user variable. Quote names with backticks.
+- MySQL names (`MySQL.*`, `oxmysql`) run as written, with nothing translated. Missing binds are NULL, as with files.
+- `db.insert` and `MySQL.insert` answer MySQL's insert id: the first new row's, 0 without one. `INSERT ... ON DUPLICATE KEY UPDATE` that changes a row answers that row's id and counts 2 rows, as MySQL does.
+- `TINYINT(1)` and `BOOLEAN` read as true or false, `DECIMAL` as a number (cast it to `CHAR` to keep every digit), `JSON` and `TIME` as text, `BIGINT UNSIGNED` above the signed range as text. `DATETIME` and `TIMESTAMP` read as UTC text in `db` calls and as milliseconds since 1970 through MySQL names; a zero date is NULL there. Cast `BLOB`, `BINARY` and spatial types to text.
+- Every request runs in UTC (`time_zone = '+00:00'`) with `utf8mb4`; databases are made `utf8mb4`. The server's own `sql_mode` stays, without `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES`.
+- `SELECT`, `WITH`, `VALUES`, `TABLE`, `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `TRUNCATE`, and `CREATE`, `ALTER`, `DROP` and `RENAME` for tables and indexes. No views, routines, triggers, temporary tables, `SET`, `LOCK`, `LOAD DATA` or version comments (`/*! */`). One statement per call; a `;` at the end is fine.
+- MySQL commits by itself at `CREATE`, `ALTER`, `DROP`, `RENAME` and `TRUNCATE`, so a transaction list with one of them among other statements is refused. Send them in a call of their own.
+- `run_ms` ends a query that runs longer, hints included. Each request starts from a fresh session: `LAST_INSERT_ID()` and the like are gone.
+- The `db` console commands and daily backups are for SQLite files. Back up with `mysqldump`.
+
 ## Porting MySQL statements
 
-Only MySQL names translate SQL. Native db calls keep SQLite syntax. The translator runs on the file worker and all generated indexes share the original transaction and authorizer. Use one statement per call or a transaction list; pass data as bindings. Backtick identifiers and string literals are preserved. MySQL text accepts escaped quotes, backslash, newline, carriage return, tab and escaped percent or underscore (including literal LIKE patterns). NUL and unknown escapes are refused. Prefer bindings. Native db calls do not decode MySQL escapes.
+With SQLite files, only MySQL names translate SQL. Native db calls keep SQLite syntax. The translator runs on the file worker and all generated indexes share the original transaction and authorizer. Use one statement per call or a transaction list; pass data as bindings. Backtick identifiers and string literals are preserved. MySQL text accepts escaped quotes, backslash, newline, carriage return, tab and escaped percent or underscore (including literal LIKE patterns). NUL and unknown escapes are refused. Prefer bindings. Native db calls do not decode MySQL escapes.
 
 Supported forms include integer widths, single-column AUTO_INCREMENT primary keys, text types, ENUM checks, DECIMAL, common UTF-8 table options, named KEY and UNIQUE KEY, INSERT IGNORE, REPLACE INTO, ON DUPLICATE KEY UPDATE with VALUES(column), common date functions, CONCAT, IF, IFNULL, RAND and LIMIT offset,count. Index names are scoped by table for MySQL calls. Drop them with DROP INDEX name ON table. Text defaults to ASCII NOCASE, not full Unicode folding. DECIMAL uses SQLite numeric affinity, not fixed-point arithmetic. Store money as integer minor units. Timestamps use UTC. Multi-unique upserts and INSERT IGNORE follow SQLite conflict rules, not all MySQL warnings or affected-row conventions.
 
