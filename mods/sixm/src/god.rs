@@ -75,9 +75,23 @@ pub struct God {
     held: Option<Held>,
     /// Characters it was set on whose undoing hasn't worked yet.
     undo: Vec<Guid>,
+    /// Another holder's (free flight's, [`crate::fly`]): what the god
+    /// resource is told ([`on`], [`state`]) is left alone.
+    separate: bool,
 }
 
 impl God {
+    /// A holder of its own beside the god resource's, with the same rules:
+    /// only protection it set is undone.
+    pub fn separate() -> Self {
+        Self { separate: true, ..Self::default() }
+    }
+
+    /// Whether the character is kept from harm by this holder now.
+    pub fn is_on(&self) -> bool {
+        self.want && self.held.is_some()
+    }
+
     pub fn want(&mut self, on: bool) {
         self.want = on;
     }
@@ -161,7 +175,10 @@ impl God {
             let ped = game::player_ped(m);
             self.step(&mut Live(m), ped, Instant::now());
         }
-        let on = self.want && self.held.is_some();
+        if self.separate {
+            return;
+        }
+        let on = self.is_on();
         if ON.swap(on, Ordering::AcqRel) != on {
             m.log(&format!("god: {}", if on { "on" } else { "off" }));
         }
@@ -173,6 +190,9 @@ impl God {
     pub fn clear(&mut self, m: &Mod) {
         self.want = false;
         self.step(&mut Live(m), None, Instant::now());
+        if self.separate {
+            return;
+        }
         ON.store(false, Ordering::Release);
         done(self.done());
     }

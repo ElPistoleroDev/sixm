@@ -872,6 +872,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::car_lights::release(name);
     crate::player_alpha::release(name);
     crate::watch_cam::release(name);
+    crate::fly::release(name);
     crate::screen_fx::release(name);
     crate::world_props::release(name);
     crate::scene_objects::release(name);
@@ -892,6 +893,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::car_lights::release(name);
     crate::player_alpha::release(name);
     crate::watch_cam::release(name);
+    crate::fly::release(name);
     crate::screen_fx::release(name);
     crate::world_props::release(name);
     crate::scene_objects::release(name);
@@ -2866,6 +2868,30 @@ impl Runtime {
             Ok(true)
         })?;
         vm.function("camera", "watching", move |_, ()| Ok(crate::watch_cam::watched()))?;
+        // Free flight for our own character (a server's building or staff
+        // tools), until fly.stop() or the resource stops.
+        let owner = b.name.clone();
+        vm.function("fly", "start", move |_, opts: Option<Table>| {
+            let mut want = crate::fly::Opts::default();
+            if let Some(o) = opts {
+                want.speed = crate::fly::speed(o.get::<Option<f64>>("speed")?).map_err(mlua::Error::runtime)?;
+                want.invincible = o.get::<Option<bool>>("invincible")?.unwrap_or(false);
+                for (field, slot) in [("up", &mut want.up), ("down", &mut want.down)] {
+                    if let Some(name) = o.get::<Option<String>>(field)? {
+                        *slot = key(&name)
+                            .filter(|k| *k >= 0x08)
+                            .ok_or_else(|| mlua::Error::runtime(format!("fly.start: no key `{name}`")))?;
+                    }
+                }
+            }
+            crate::fly::start(&owner, want);
+            Ok(())
+        })?;
+        let owner = b.name.clone();
+        vm.function("fly", "hold", move |_, on: bool| Ok(crate::fly::hold(&owner, on)))?;
+        let owner = b.name.clone();
+        vm.function("fly", "stop", move |_, ()| Ok(crate::fly::release(&owner)))?;
+        vm.function("fly", "active", |_, ()| Ok(crate::fly::active()))?;
         // The game's full screen effects, by tag.
         let (owner, mm) = (b.name.clone(), m.clone());
         vm.function("screen", "effect", move |_, name: String| {
