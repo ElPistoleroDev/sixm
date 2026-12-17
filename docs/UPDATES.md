@@ -44,6 +44,9 @@ playing on that server, or when you type `update now`. The launcher leaves SixM 
 it starts the game; run with `--install-only` it puts the latest release in, which also mends a damaged
 `sixm.dll`. The download of the server's build is removed once that build is in place.
 
+A launcher with a server operator's `sixm-pin.json` beside it installs the release that operator names on
+every start instead of the latest one: see [Ship your players one build](hosting/pinned-release.md).
+
 SixM does not change its build when updates are turned off: it tells you so, and you can turn them on or pick
 another server. It never goes back further than build 193, and after two changes in a row it waits a few
 minutes before it does another by itself. If your runner doesn't load changed mods, SixM says "Restart the

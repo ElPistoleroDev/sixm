@@ -16,6 +16,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Settings reference](hosting/server-toml.md): Each supported server setting.
 - [Administration](hosting/admin.md): Server commands and administrator permissions.
 - [Updating a server](hosting/updates.md): Files to replace, build warnings and compatibility.
+- [Ship your players one build](hosting/pinned-release.md): A launcher that installs the release you pick.
 
 ## Make mods
 

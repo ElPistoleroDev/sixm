@@ -1,6 +1,7 @@
 use larp_net::update::{Extras, FROM, Manifest, check_with, sha256_hex};
 #[cfg(windows)]
 mod gui;
+mod pinned;
 mod portable_host;
 mod runners;
 
@@ -795,7 +796,14 @@ fn act(selected: &Plan, what: Act) -> Result<(), String> {
     }
     portable_host::verify()?;
     forget_server_build(what, &selected.mods);
-    update(&selected.mods, game_running)?;
+    // An operator's sixm-pin.json beside the launcher names the release to
+    // use; then the latest signed release is not put back over it.
+    let here = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    if !pinned::run(here, &selected.mods, game_running) {
+        update(&selected.mods, game_running)?;
+    }
     portable_host::install_in(&selected.host_dir, game_running)?;
     prepare_port_profile(selected)?;
     let Some(verb) = selected.family.start_verb() else {

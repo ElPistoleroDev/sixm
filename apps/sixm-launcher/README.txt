@@ -61,6 +61,17 @@ NEXT TIME
 Use the same launcher.bat to play. It checks for the latest signed SixM
 build before starting. You don't need to download a new ZIP every time.
 Your existing saves and shader cache are left alone.
+
+A RELEASE CHOSEN BY YOUR SERVER
+-------------------------------
+If your server gave you this launcher with a file named sixm-pin.json
+next to sixm-launcher.exe, the launcher installs the SixM build that
+server picked, not the latest release. It asks the server's address in
+that file which release to use, downloads its sixm.dll from GitHub and
+checks it against that release's SHA256SUMS.txt. If that fails, it says
+why and starts with the sixm.dll you already have. Delete sixm-pin.json
+to go back to the latest release. Server operators: see
+docs/hosting/pinned-release.md in the SixM source.
 Neo defaults to its own installation's data/cache and an isolated SixM
 profile. Explicit custom profile paths remain in effect. Do not point Neo
 at the regular Larp shader cache: their cache formats differ.
