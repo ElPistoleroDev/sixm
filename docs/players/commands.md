@@ -151,7 +151,7 @@ commands you don't understand.
 | `damage` | none | Show damage diagnostics. |
 | `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
 | `outfit` | `[numeric-player-id]` | Inspect clothing data and the key of the model's look (`preset`), not change clothes. |
-| `blips` | none | Report player and race marker state, and the game's own map icons the server keeps off the map. Doesn't toggle anything. |
+| `blips` | none | Report player and race marker state, the marks scripts put on the map with `map.marks` (how many asked, live and refused), and the game's own map icons the server keeps off the map. Doesn't toggle anything. |
 | `blipstyle` | `<style>[:<sprite>] ...`, `clear`, `remove <handle> ...`, `list [n]`, `dump <handle>` | For testing: make blips of a style (a name or `0x` hash, with a sprite after a colon) ahead of you, or list the game's blips nearest you with their style and sprite. |
 | `mapicons` | `[n]` | For testing: every blip on the map now, in groups by why it is there (taken off, kept, or not from the game's map data) and by sprite and style, the biggest `n` groups first (30 if not given; all go to the log). Shows which of the game's icons `map.hide_icons("all")` leaves and why. |
 | `listmenu` | `<row> \| <row> ...`, `hl <n>`, `close` | For testing: the game's own list menu with these rows (up to 12) in mid-screen; `hl` moves its highlight (from 0). |

@@ -2133,7 +2133,14 @@ fn bury(m: &Mod, unloading: bool) {
                 }
                 hidden = None;
             }
-            Disposal::Hide => { hide_car(m, g); hidden = Some(Instant::now()); }
+            Disposal::Hide => {
+                hide_car(m, g);
+                hidden = Some(Instant::now());
+                // Hiding a car can take a rider just out of it along.
+                if car && let Some(me) = game::player_ped(m) {
+                    crate::tp::out::shown(m, me);
+                }
+            }
             Disposal::Wait => {}
         }
         if !unloading { wait.push((g, hidden, car, proof)); }

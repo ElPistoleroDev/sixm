@@ -1481,7 +1481,11 @@ pub fn sweep_report(m: &Mod, radius: Option<f32>) -> String {
 
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
-    with_rt(|rt| format!("{} | {} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.map_blips.report(), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report()))
+    with_rt(|rt| {
+        let asked = crate::race::merged(&rt.shared.borrow().map_marks).len();
+        let map_marks = format!("{} | asked {asked}", rt.map_marks.report_as(m, "Map marks"));
+        format!("{} | {} | {map_marks} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.map_blips.report(), rt.race_organizers.report(), rt.race_car.report(), rt.map_icons.report())
+    })
 }
 
 pub fn report() -> String {
