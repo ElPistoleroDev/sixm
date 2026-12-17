@@ -55,7 +55,7 @@
 | CD94608B80152C74 | GET_PED_AMMO_TYPE_FROM_WEAPON | int GET_PED_AMMO_TYPE_FROM_WEAPON(Entity p0, int p1) | db | title+0x4a84fb0 |
 | 4507AB24F1A1BD0E |  | slots `q q q` -> `-` |  | title+0x4a85010 |
 | D1850149DD0BAE01 |  | slots `q q q` -> `q` |  | title+0x4a85090 |
-| A71ADD9A96D61DDE | GET_PED_WEAPON_GUID_AT_ATTACH_POINT | bool GET_PED_WEAPON_GUID_AT_ATTACH_POINT(Entity p0, Any p1, int p2, int p3) | db | title+0x4a853e0 |
+| A71ADD9A96D61DDE | GET_PED_WEAPON_GUID_AT_ATTACH_POINT | bool GET_PED_WEAPON_GUID_AT_ATTACH_POINT(Entity p0, Any p1, int p2, int p3) | ours | Live 2026-12-16 on the own ped: (ped, &guid, place, 0) writes the item's guid, two words seen. The drawn weapon was at place 0, a stowed rifle at 9; 2 and 3 held other items. GET_CURRENT_PED_WEAPON takes the same places. |
 | 12BD107A5DF6EB7D |  | slots `q q q` -> `q` |  | title+0x4a85480 |
 | FE34BDA9FCF6B6B6 |  | slots `v i` -> `v` |  | title+0x4a85500 |
 | 996762451A138FFA |  | slots `i f q q` -> `q` |  | title+0x4a85570 |
@@ -86,7 +86,7 @@
 | DCE05283B904C370 |  | slots `v q` -> `q` |  | title+0x4a87cc0 |
 | 5B532239C068DB3A |  | slots `v` -> `q` |  | title+0x4a87d20 |
 | 16960EE3286DA07D |  | slots `q q i` -> `q` |  | title+0x4a87d80 |
-| CAC8B3FE410DB19E | _GIVE_WEAPON_TO_PED | Any _GIVE_WEAPON_TO_PED(Ped ped, uint32_t weapon, int ammo, Any p3, int p4) | untested | Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4A87E00. Unnamed in the database. Reaches the same core as the weapon-collection native and returns the weapon. Slots: ped guid (q q), weapon hash (i, 32-bit, see _GET_DEFAULT_UNARMED_WEAPON_HASH), ammo (i), u64, int. Live 2026-12-08: with GTA V's pistol hash (0x1B06D571) it returned 0x2837B0008 but HAS_PED_GOT_WEAPON stayed false (that hash may not be a weapon here; HAS_PED_GOT_WEAPON is true for the unarmed hash 0x5595784F). Later the same night: also fails with real weapon hashes from the weapon table, on an NPC and on the player. Use _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR instead. |
+| CAC8B3FE410DB19E | _GIVE_WEAPON_TO_PED | Any _GIVE_WEAPON_TO_PED(Ped ped, uint32_t weapon, int ammo, Any p3, int p4) | untested | Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4A87E00. Unnamed in the database. Reaches the same core as the weapon-collection native and returns the weapon. Slots: ped guid (q q), weapon hash (i, 32-bit, see _GET_DEFAULT_UNARMED_WEAPON_HASH), ammo (i), u64, int. Live 2026-12-08: with FiveM's pistol hash (0x1B06D571) it returned 0x2837B0008 but HAS_PED_GOT_WEAPON stayed false (that hash may not be a weapon here; HAS_PED_GOT_WEAPON is true for the unarmed hash 0x5595784F). Later the same night: also fails with real weapon hashes from the weapon table, on an NPC and on the player. Use _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR instead. |
 | 338DA2FB7665FB50 | _GIVE_WEAPON_COLLECTION_TO_PED | void _GIVE_WEAPON_COLLECTION_TO_PED(Entity p0, int p1, int p2) | db | title+0x4a87ea0 |
 | F6B90B9A3B4F8493 | _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR | Any _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR(Ped ped, uint64_t d0, uint64_t d1, uint64_t weapon, uint64_t ammoModeAndAmmo, uint64_t d4, uint64_t equipModeAndD11, uint64_t p7, int p8) | ours | title+0x4A87F20, descriptor reader +0x192DA80. THE WORKING WAY TO ARM A PED. Live 2026-12-08: an NPC given the pistol had it (HAS_PED_GOT_WEAPON) and held it after SET_CURRENT_PED_WEAPON. The 48-byte descriptor as 32-bit fields: [4] weapon hash, [5] a collection hash instead, [6] ammo mode (1: [7] is the count), [7] ammo, [10] equip mode. Asynchronous. All fields but the weapon zero gives 119 of the 168 table weapons; asking for ammo fails for weapons that take none. |
 | 3090BE32D0316550 |  | slots `v` -> `q` |  | title+0x4a87fa0 |
@@ -176,7 +176,7 @@
 | A8BD90BA1AD47A73 |  | slots `v` -> `-` |  | title+0x4a8d000 |
 | 8FED2AE3D1F94C3E |  | slots `i` -> `-` |  | title+0x4a8d060 |
 | F5297C699B69D355 |  | slots `v` -> `-` |  | title+0x4a8d0b0 |
-| 6E7EEB7AAE3C48EA | _REMOVE_WEAPON_FROM_PED_BY_GUID | int _REMOVE_WEAPON_FROM_PED_BY_GUID(Entity p0, Any p1, int p2) | db | title+0x4a8d3d0 |
+| 6E7EEB7AAE3C48EA | _REMOVE_WEAPON_FROM_PED_BY_GUID | int _REMOVE_WEAPON_FROM_PED_BY_GUID(Entity p0, Any p1, int p2) | ours | Live 2026-12-16 on the own ped: (ped, &guid, 0) takes a drawn or a stowed weapon away; HAS_PED_GOT_WEAPON then says no. Still found in the same tick, gone a second later. The int returned (983040, 1310720) is not understood. |
 | 097C22FBD51D88D4 |  | slots `v i` -> `q` |  | title+0x4a8d440 |
 | 6F96CA1470CDD36D |  | slots `v q` -> `q` |  | title+0x4a8d4a0 |
 | 0FD5071A3B9FCF98 |  | slots `v` -> `-` |  | title+0x4a8d510 |

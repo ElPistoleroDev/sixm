@@ -4,7 +4,7 @@
 
 Edit the file in the working folder, then restart. A matching command-line flag wins.
 Use `--config other.toml` to select a different file; it must exist. Unknown keys
-stop startup. Put top-level settings **before** `[list]`, `[fluxer]` and `[admin_tag]`.
+stop startup. Put top-level settings **before** `[list]`, `[fluxer]`, `[console]` and `[admin_tag]`.
 
 Defaults below mean **key omitted**. The [template](../../apps/sixm-server/server.toml)
 written by `sixm-server init` makes three important choices: home, **32** players
@@ -26,15 +26,22 @@ without a file asks for visibility and name, then writes the setup.
 | `welcome` | string | empty | Private stock chat greeting at join. | `"Welcome, {name}!"` |
 | `name_filter` | boolean | false | Enable additional whole-word refusals from `names.txt`. | `true` |
 | `first_join` | boolean | false | true/false: require unique saved character names across both modes. | `true` |
+| `stream_player_kib` | integer | 512 | KiB per second for [resource downloads](stream-files.md) to one player, at least 1. | `1024` |
+| `stream_server_kib` | integer | 4096 | KiB per second for resource downloads to all players together, at least 1. Keep it well below your spare upload. | `2048` |
 | `time` | string | `"12:00"` | Initial clock, hour 0–23 and minute 0–59 separated by a colon. | `"18:30"` |
 | `minute_ms` | integer | 2000 | 0–4294967295 real milliseconds per game minute; 0 freezes time. | `3000` |
 | `weather` | string | cycle | Blank or `"cycle"` for shared changes; `"none"` for local weather. Otherwise a name or `0x` hex value up to FFFFFFFF. Names are hashed, not checked against a list. | `"rain"` |
-| `ambient` | boolean | true | true/false: game pedestrians and traffic. With `false`, the game is asked to make none of its own (its traffic and people caps at 0). Those it makes anyway, or that were there before, stay: deleting them crashed the game, so it is off. A player can turn it on in their own game for testing with `clearing on` in F9 (then the game's own within 50 m are taken, a few at a time). `sweep` in F9 counts how many the game still makes. | `false` |
+| `ambient` | boolean | true | true/false: game pedestrians and traffic. With `false`, the game is asked to make none of its own (its traffic and people caps at 0), and in free roam the games share none of their own people, traffic and parked cars. Those it makes anyway, or that were there before, stay: deleting them crashed the game, so it is off. A player can turn it on in their own game for testing with `clearing on` in F9 (then the game's own within 50 m are taken, a few at a time). `sweep` in F9 counts how many the game still makes. | `false` |
+| `empty_world` | boolean | false | Free Roam for a custom gamemode. Skips installing default resources and hides built-in map icons for clients that support it. See [Empty world](#empty-world-for-custom-gamemodes). | `true` |
 | `wanted` | boolean | true | true/false: free roam wanted levels and police (`--no-wanted` turns them off). Players in one shared car share their stars. Never during races. With `false`, or with games and servers from before wanted levels, the police never come. | `false` |
+| `compact_voice` | boolean | true | true/false: send games that decode Opus and agree to it only the Opus part of each voice frame, about a quarter of the voice bytes (`--no-compact-voice` turns it off). With `false`, or with games and servers from before it, wideband games get each frame whole (8 kHz and Opus), as before. Games without Opus get the 8 kHz part either way. | `false` |
 | `traffic` | number | 0.6 | Free roam traffic cap, 0 to 1 (`--traffic`). | `0.5` |
+| `idle_heartbeat` | boolean | true | true/false: a player standing still (body and place unchanged) is passed on 4-5 times a second instead of about 20; the first change goes at once. A player standing in the game's idle animation, or sitting in a car, gets every other pose (aiming, shooting and the like at once), and a sitting player's state goes as a still one's while car, seat and driver inputs stay the same. Saves about a fifth of the server's upload with a few players standing about. `false` (or `--no-idle-heartbeat`) passes on every update, as before. Needs no client update; takes effect on restart. | `false` |
+| `anticheat` | boolean | false | true/false: opt-in server-side god mode detection (`--anticheat` turns it on). Kicks non-admin players who repeatedly absorb weapon damage without losing health or armour, auto-heal through combat, or report abnormal health, and announces the kick in chat when the `chat` resource is loaded. Admins bypass the check, and hits cancelled by server-side `on("impact")` (such as passive mode and safe zones) are ignored. Custom resources using client `ped.set({invincible = true})` or combat `health.set` should call server-side `anticheat.exempt` / `anticheat.note_heal`. | `true` |
 | `people` | number | 1.0 | Free roam pedestrian cap, 0 to 1 (`--people`). Both caps need updated clients and servers. `ambient = false` overrides them. | `0.8` |
 | `resources` | string | `"resources"` | Resource directory path. A missing folder means no resources, including chat. | `"resources"` |
 | `update_resources` | boolean | true | true/false: a newer build updates the default resources it ships, except files you changed ([Updating a server](updates.md#the-default-resources)). false: it only adds missing files, as before. | `false` |
+| `optional` | list of strings | `[]` | Optional resources the build carries but no server gets by default. The only one is `"online"`, FasterMP's own game mode (jobs, wallet, garage, levels): listed, it is written to `resources/online/` and kept up to date; not listed, it never starts ([Optional game mode](#optional-game-mode)). Any other name stops the server with an error. | `["online"]` |
 | `key` | string | `"sixm-server.key"` | Server identity file path, created if missing. Keep it private and stable. | `"sixm-server.key"` |
 
 **`bind` to one home-network address** (like `"192.168.1.5:30120"`): games on the same PC no
@@ -43,6 +50,37 @@ that address, and a join by address alone trusts only an answer from `127.0.0.1`
 the join goes out through the router, which often can't lead it back in. Join it from the list,
 by invite code, or at the address it's bound to instead. The default bind, all interfaces,
 isn't affected.
+
+## Empty world for custom gamemodes
+
+Set `empty_world = true` at the top level. Use the usual `resources/` folder or
+point `resources` to an empty folder when enabling this on an existing server.
+Init and startup skip installing or updating bundled defaults in this mode.
+Resources already in the selected folder still load under the usual rules,
+and an explicitly configured optional resource still works.
+The `ambient`, `traffic`, `people` and `wanted` settings work as usual.
+
+Clients that support this mode must join in Free Roam. Free Roam ends the
+story's scripts after startup. On the supported title build SixM also hides
+the game's map icon records and their blips while connected. This mode also
+blocks the stock shop interaction script. The map keeps
+its Map tab and hides Jason & Lucia, Brief and Progress. BuckMe and cash are
+hidden on the map and gameplay HUD. The stock phone and weapon wheel controls
+are blocked, and selected story notification feeds are hidden. Focus is disabled
+and stamina is unlimited by default. Resources can set their own stamina drain.
+
+Loaded registered doors default to unlocked where the title exposes its door
+physics. An empty-world server resource can set a per-door lock with
+`SixM.SetDoorLocked`. Higher game script overrides still take priority.
+Place [sixm-ipl](../../resources/sixm-ipl/README.md) in your server's resources
+to choose which IPLs to remove.
+
+Older clients
+can still join under the server's build policy and use their usual map.
+
+The `--empty-world` flag takes precedence over `SIXM_EMPTY_WORLD` (`1`/`true` to
+enable it, `0`/`false` to disable it). The environment variable takes precedence
+over the TOML setting. These choices also apply to `sixm-server init`.
 
 ## Listing
 
@@ -104,6 +142,29 @@ starting the new server, or have each admin type `/tag off`.
 | `admin_tag.brackets` | boolean | true | true: `[Admin]`. false: `Admin`. An admin's `/tag brackets on` or `off` changes it for every admin and is kept over this; `/tag brackets default` goes back to it. | `false` |
 | `admin_tag.bold` | boolean | false | true: the tag is bold (the plain text overlay, without the browser helper, shows the colour only). | `true` |
 
+## The console's tools
+
+The optional `[console]` table: who may use each family of the F9 console's
+tools. Each is `"all"` (every player, the default: as before), `"admin"` (the
+keys in `admins.txt`, as for `/kick`) or `"off"`. Everyday commands and reads
+(`players`, `objects`, `report`, `nui status`, `ride`) always stay open.
+
+The server refuses a closed `share` and `drop` itself, whatever the game
+says, and nobody drops a car a server script made (`spawn_car`), whoever
+drives it. The other families run in the player's own game, which refuses
+them when the server says so: a changed game could still use them on its own
+screen, but nothing of theirs reaches the server. A player made an admin
+while playing gets the console's tools at their next join. Scripts read it
+with `console_access(id)` on the server and `console_access()` on the client.
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `console.cars` | string | `"all"` | `car`, `share`, `directcars`, `drop`. The server refuses `share` and `drop` itself. | `"admin"` |
+| `console.people` | string | `"all"` | `spawn`, `clone`, `walker`, `find`, `walk`, `stop`, `obey`, `health`, `del`. | `"admin"` |
+| `console.moves` | string | `"all"` | SixM's own `tp` (a resource's `/tp` keeps its own rules) and `spawnpoint`. | `"admin"` |
+| `console.code` | string | `"all"` | `eval`, `execute`, `nui press`. | `"off"` |
+| `console.tests` | string | `"all"` | `loopback`, `fakelook`, `marker`, `notice`. | `"admin"` |
+
 ## A welcome message and your own blocked names
 
 `welcome` is one line of up to 160 characters, for example
@@ -127,3 +188,19 @@ are already here are not affected.
 
 ### Resource database
 Optional [database] settings and limits: [database guide](../modding/database.md).
+
+## Optional game mode
+
+Add `optional = ["online"]` at the top level of `server.toml` and restart for
+[FasterMP's public game mode](../../apps/sixm-server/optional/online/README.md).
+A release already contains it. No copying is required. Before enabling it on
+an older server, follow the migration steps there and disable overlapping
+resources. Existing host folders are not removed or disabled automatically.
+
+The default is `optional = []`. Init never installs the mode. A listed server
+writes it to `resources/online/` at startup, even when enabled on the same build.
+Edited files stay in place; updates are offered in `resources/.new/online/`.
+The optional update record and backup are separate in `resources/.optional/`.
+With `update_resources = false` only missing files are added. Remove the entry
+and restart to leave the folder and data untouched and disable the reserved
+name, including manual starts and refresh.

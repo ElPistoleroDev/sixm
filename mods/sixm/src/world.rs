@@ -1039,6 +1039,41 @@ pub fn weapon(m: &Mod, ped: Guid) -> u64 {
     m.call(n::_GET_PED_CURRENT_HELD_WEAPON, &Args::new().guid(ped)).map_or(0, |r| u64::from(r.uint()))
 }
 
+/// The places a ped carries a weapon that are looked at. A drawn one was at
+/// 0 and a stowed rifle at 9 (live 2026-12-16); none was seen past that.
+const CARRIED_AT: std::ops::Range<i32> = 0..25;
+
+/// Where `weapon` is carried, given what each place holds.
+fn carried_at(weapon: u64, holds: impl Fn(i32) -> Option<u64>) -> Option<i32> {
+    CARRIED_AT.into_iter().find(|&at| holds(at) == Some(weapon))
+}
+
+#[test]
+fn a_weapon_is_found_in_the_hand_or_stowed() {
+    let holds = |at| match at { 0 => Some(0x29e4_8687), 2 => Some(0x6370_1876), 9 => Some(0x13a8_dc79), _ => None };
+    assert_eq!(carried_at(0x29e4_8687, holds), Some(0));
+    assert_eq!(carried_at(0x13a8_dc79, holds), Some(9));
+    assert_eq!(carried_at(0x362c_337e, holds), None);
+}
+
+/// Takes `weapon` from `ped`, in the hand or stowed. None: it carries none
+/// that could be found; false: the game would not say which one it is.
+/// `_REMOVE_WEAPON_FROM_PED_BY_GUID(ped, &guid, 0)`, checked live.
+pub fn remove_weapon(m: &Mod, ped: Guid, weapon: u64) -> Option<bool> {
+    let at = carried_at(weapon, |at| {
+        let mut hash = 0u64;
+        m.call(n::GET_CURRENT_PED_WEAPON, &Args::new().guid(ped).ptr(&raw mut hash).int(at).bool(false))
+            .is_some_and(|r| r.bool())
+            .then_some(hash & 0xffff_ffff)
+    })?;
+    // The item's guid: two words were seen written, room is left for more.
+    let mut guid = [0u64; 8];
+    let known = m
+        .call(n::GET_PED_WEAPON_GUID_AT_ATTACH_POINT, &Args::new().guid(ped).ptr(guid.as_mut_ptr()).int(at).int(0))
+        .is_some_and(|r| r.bool());
+    Some(known && m.call(n::_REMOVE_WEAPON_FROM_PED_BY_GUID, &Args::new().guid(ped).ptr(guid.as_mut_ptr()).int(0)).is_some())
+}
+
 /// Puts `weapon` in `ped`'s hand; false while the ped does not have it yet,
 /// having asked for it (it arrives some frames later: call again). Checked live.
 pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
@@ -1066,6 +1101,48 @@ pub fn give_weapon(m: &Mod, ped: Guid, weapon: u32) {
     m.call(n::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR, &args);
 }
 
+/// The ammo type of `weapon` as `ped` has it; none for one that takes no
+/// ammo, or that they don't carry.
+fn ammo_kind(m: &Mod, ped: Guid, weapon: u32) -> Option<u32> {
+    m.call(n::GET_PED_AMMO_TYPE_FROM_WEAPON, &Args::new().guid(ped).uint(weapon)).map(|r| r.uint()).filter(|kind| *kind != 0)
+}
+
+/// The most ammo `ped` may carry for `weapon`, when the game says it.
+fn most_ammo(m: &Mod, ped: Guid, weapon: u32) -> Option<i32> {
+    let mut most = 0i32;
+    m.call(n::GET_MAX_AMMO, &Args::new().guid(ped).ptr(&raw mut most).uint(weapon));
+    (most > 0).then_some(most)
+}
+
+/// How much ammo `ped` has for `weapon`, the magazine included, and the most
+/// they may carry.
+pub fn ammo_of(m: &Mod, ped: Guid, weapon: u32) -> Option<(i32, Option<i32>)> {
+    let kind = ammo_kind(m, ped, weapon)?;
+    let count = m.call(n::GET_PED_AMMO_BY_TYPE, &Args::new().guid(ped).uint(kind))?.int();
+    (count >= 0).then(|| (count, most_ammo(m, ped, weapon)))
+}
+
+/// Raises the ammo for `weapon`'s ammo type to `amount`, or with none to the
+/// most the ped may carry (the game never lowers it this way). From Kerosene's `fillAmmo` (docs/CREDITS.md):
+/// 9999, which the game cuts to its own limit, when that can't be read.
+/// False for a weapon that takes no ammo (a knife, a bat), and when the count
+/// didn't change (it already had that much or more).
+pub fn fill_ammo(m: &Mod, ped: Guid, weapon: u32, amount: Option<i32>) -> bool {
+    let Some(kind) = ammo_kind(m, ped, weapon) else { return false };
+    let amount = amount.unwrap_or_else(|| most_ammo(m, ped, weapon).unwrap_or(9999));
+    // The game only ever raises the count this way (80 stays 80 when 5 is asked), so
+    // true means it changed: read before and after where the count can be read.
+    let count = || m.call(n::GET_PED_AMMO_BY_TYPE, &Args::new().guid(ped).uint(kind)).map(|r| r.int());
+    let before = count();
+    if m.call(n::SET_PED_AMMO_BY_TYPE, &Args::new().guid(ped).uint(kind).int(amount).int(0)).is_none() {
+        return false;
+    }
+    match (before, count()) {
+        (Some(was), Some(now)) => now != was,
+        _ => true,
+    }
+}
+
 /// How far along the camera's view the aim point is taken to be (m).
 const AIM_REACH: f32 = 60.0;
 
@@ -1086,16 +1163,37 @@ pub fn aim_state(m: &Mod, ped: Guid, shot: bool) -> (u16, [f32; 3]) {
     if bits & (f::AIMING | f::SHOOTING) == 0 {
         return (bits, [0.0; 3]);
     }
-    let (Some(from), Some(rot)) = (
-        m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new()).map(|r| r.vector()),
-        m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector()),
-    ) else {
-        return (bits, [0.0; 3]);
-    };
-    // Rotations are radians in this build (x pitch, z heading).
-    let (pitch, heading) = (rot.x, rot.z);
-    let reach = AIM_REACH * pitch.cos();
-    (bits, [from.x - heading.sin() * reach, from.y + heading.cos() * reach, from.z + AIM_REACH * pitch.sin()])
+    let Some((from, pitch, heading)) = view(m) else { return (bits, [0.0; 3]) };
+    let ahead = forward(pitch, heading);
+    (bits, [from.x + ahead[0] * AIM_REACH, from.y + ahead[1] * AIM_REACH, from.z + ahead[2] * AIM_REACH])
+}
+
+/// Where the rendered camera is and which way it looks: radians (x pitch, z
+/// heading, as the game gives them), and the field of view in degrees.
+pub struct Camera {
+    pub at: Vector3,
+    pub pitch: f32,
+    pub heading: f32,
+    pub fov: f32,
+}
+
+/// The rendered camera's place, pitch and heading (radians), or None before the game answers.
+fn view(m: &Mod) -> Option<(Vector3, f32, f32)> {
+    let at = m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new())?.vector();
+    let rot = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2))?.vector();
+    Some((at, rot.x, rot.z))
+}
+
+/// The rendered camera ([`Camera`]), or None before the game answers.
+pub fn camera(m: &Mod) -> Option<Camera> {
+    let (at, pitch, heading) = view(m)?;
+    let fov = m.call(n::GET_FINAL_RENDERED_CAM_FOV, &Args::new())?.float();
+    Some(Camera { at, pitch, heading, fov })
+}
+
+/// The unit vector a camera with this pitch and heading (radians) looks along.
+pub fn forward(pitch: f32, heading: f32) -> [f32; 3] {
+    [-heading.sin() * pitch.cos(), heading.cos() * pitch.cos(), pitch.sin()]
 }
 
 /// Whether `ped` fires this frame (true only on the frames a shot leaves).
@@ -1450,6 +1548,27 @@ pub fn is_ragdoll(m: &Mod, ped: Guid) -> bool {
     m.call(n::IS_PED_RAGDOLL, &Args::new().guid(ped)).is_some_and(|r| r.bool())
 }
 
+/// Whether `ped` is getting up from the ground (`IS_PED_GETTING_UP`).
+pub fn getting_up(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_GETTING_UP, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// How `ped`'s body is, for the fight log: `dead`, `rag` (ragdolled), `up`
+/// (getting up), `fall`, or `ok`.
+pub fn body(m: &Mod, ped: Guid) -> &'static str {
+    if is_dead(m, ped) {
+        "dead"
+    } else if is_ragdoll(m, ped) {
+        "rag"
+    } else if getting_up(m, ped) {
+        "up"
+    } else if is_falling(m, ped) {
+        "fall"
+    } else {
+        "ok"
+    }
+}
+
 /// Triggers Euphoria ragdoll (`CTaskNMRelax`) on `ped` via `GIVE_PED_NM_MESSAGE`
 /// (title+0x04BE4600), after verifying its 16-byte entry signature and ensuring
 /// `SET_PED_CAN_RAGDOLL(ped, 1)`.
@@ -1492,6 +1611,24 @@ pub fn last_damage_bone(m: &Mod, ped: Guid) -> Option<i32> {
 /// blocked, it does not react to threats, but not to being hit either.
 pub fn block_events(m: &Mod, ped: Guid, block: bool) {
     m.call(n::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &Args::new().guid(ped).bool(block));
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::forward;
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn the_camera_looks_along_its_heading_and_pitch() {
+        // Heading 0 looks north (+y), 90 degrees to the west (-x); pitch tips it up.
+        assert!(close(forward(0.0, 0.0), [0.0, 1.0, 0.0]));
+        assert!(close(forward(0.0, 90f32.to_radians()), [-1.0, 0.0, 0.0]));
+        assert!(close(forward(90f32.to_radians(), 0.0), [0.0, 0.0, 1.0]));
+        assert!(close(forward(-30f32.to_radians(), 180f32.to_radians()), [0.0, -0.866_025_4, -0.5]));
+    }
 }
 
 #[cfg(test)]

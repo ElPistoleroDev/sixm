@@ -137,6 +137,8 @@ pub fn draw(m: &Mod) {
                         tag: None,
                         plain: Some(l.color),
                         lettering: crate::ui::plates::Lettering::default(),
+                        label: false,
+                        label_colour: None,
                     });
                 }
             }

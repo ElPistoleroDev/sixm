@@ -53,22 +53,31 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("peds/ui/menu.js", include_str!("../resources/peds/ui/menu.js")),
     ("roster/resource.toml", include_str!("../resources/roster/resource.toml")),
     ("roster/client.luau", include_str!("../resources/roster/client.luau")),
+    ("roster/server.luau", include_str!("../resources/roster/server.luau")),
     ("roster/ui/index.html", include_str!("../resources/roster/ui/index.html")),
     ("roster/ui/roster.css", include_str!("../resources/roster/ui/roster.css")),
     ("roster/ui/roster.js", include_str!("../resources/roster/ui/roster.js")),
-    ("roster/ui/coast.svg", include_str!("../resources/roster/ui/coast.svg")),
     ("bug/resource.toml", include_str!("../resources/bug/resource.toml")),
     ("bug/server.luau", include_str!("../resources/bug/server.luau")),
     ("moderation/resource.toml", include_str!("../resources/moderation/resource.toml")),
     ("moderation/client.luau", include_str!("../resources/moderation/client.luau")),
     ("moderation/server.luau", include_str!("../resources/moderation/server.luau")),
+    ("crews/resource.toml", include_str!("../resources/crews/resource.toml")),
+    ("crews/server.luau", include_str!("../resources/crews/server.luau")),
+    ("crews/client.luau", include_str!("../resources/crews/client.luau")),
     ("crash/resource.toml", include_str!("../resources/crash/resource.toml")),
     ("crash/server.luau", include_str!("../resources/crash/server.luau")),
+    ("events/resource.toml", include_str!("../resources/events/resource.toml")),
+    ("events/server.luau", include_str!("../resources/events/server.luau")),
+    ("events/client.luau", include_str!("../resources/events/client.luau")),
     ("flight/resource.toml", include_str!("../resources/flight/resource.toml")),
     ("flight/server.luau", include_str!("../resources/flight/server.luau")),
     ("god/resource.toml", include_str!("../resources/god/resource.toml")),
     ("god/server.luau", include_str!("../resources/god/server.luau")),
     ("god/client.luau", include_str!("../resources/god/client.luau")),
+    ("passive/resource.toml", include_str!("../resources/passive/resource.toml")),
+    ("passive/server.luau", include_str!("../resources/passive/server.luau")),
+    ("passive/client.luau", include_str!("../resources/passive/client.luau")),
     ("playerblips/resource.toml", include_str!("../resources/playerblips/resource.toml")),
     ("playerblips/client.luau", include_str!("../resources/playerblips/client.luau")),
     ("race/resource.toml", include_str!("../resources/race/resource.toml")),
@@ -78,6 +87,9 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("save/resource.toml", include_str!("../resources/save/resource.toml")),
     ("save/server.luau", include_str!("../resources/save/server.luau")),
     ("save/client.luau", include_str!("../resources/save/client.luau")),
+    ("sprint/resource.toml", include_str!("../resources/sprint/resource.toml")),
+    ("sprint/server.luau", include_str!("../resources/sprint/server.luau")),
+    ("sprint/client.luau", include_str!("../resources/sprint/client.luau")),
     ("stats/resource.toml", include_str!("../resources/stats/resource.toml")),
     ("stats/server.luau", include_str!("../resources/stats/server.luau")),
     ("traffic/resource.toml", include_str!("../resources/traffic/resource.toml")),
@@ -93,6 +105,26 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
 /// The bundled default resources, as (path in `resources/`, text).
 pub fn bundled_files() -> &'static [(&'static str, &'static str)] {
     DEFAULT_RESOURCES
+}
+
+/// Only materialised at start for servers that explicitly opt in.
+pub const ONLINE: &[(&str, &str)] = &[
+    ("online/cars.luau", include_str!("../optional/online/cars.luau")),
+    ("online/client.luau", include_str!("../optional/online/client.luau")),
+    ("online/ui/index.html", include_str!("../optional/online/ui/index.html")),
+    ("online/ui/rank.css", include_str!("../optional/online/ui/rank.css")),
+    ("online/ui/rank.js", include_str!("../optional/online/ui/rank.js")),
+    ("online/config.luau", include_str!("../optional/online/config.luau")),
+    ("online/garage.luau", include_str!("../optional/online/garage.luau")),
+    ("online/jobs.luau", include_str!("../optional/online/jobs.luau")),
+    ("online/resource.toml", include_str!("../optional/online/resource.toml")),
+    ("online/server.luau", include_str!("../optional/online/server.luau")),
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum OptionalResource {
+    Online,
 }
 
 const ADMINS_HEADER: &str = "\
@@ -120,20 +152,28 @@ pub struct Config {
     bind: Option<String>,
     max_players: Option<usize>,
     same_build: Option<bool>,
+    stream_player_kib: Option<u32>,
+    stream_server_kib: Option<u32>,
     min_build: Option<u32>,
     old_builds: Option<OldBuilds>,
     time: Option<String>,
     minute_ms: Option<u32>,
     weather: Option<String>,
     ambient: Option<bool>,
+    empty_world: Option<bool>,
     wanted: Option<bool>,
+    idle_heartbeat: Option<bool>,
+    compact_voice: Option<bool>,
     traffic: Option<larp_net::proto::Density>,
     people: Option<larp_net::proto::Density>,
     first_join: Option<bool>,
     welcome: Option<String>,
     name_filter: Option<bool>,
+    anticheat: Option<bool>,
     resources: Option<String>,
     update_resources: Option<bool>,
+    #[serde(default)]
+    optional: Vec<OptionalResource>,
     key: Option<String>,
     #[serde(default)]
     list: ListConfig,
@@ -141,6 +181,10 @@ pub struct Config {
     fluxer: FluxerConfig,
     #[serde(default)]
     admin_tag: AdminTagConfig,
+    /// `[console]`: who may use the F9 console's tools (each family "all",
+    /// "admin" or "off"; all by default).
+    #[serde(default)]
+    console: larp_net::proto::ConsoleAccess,
 }
 
 /// `[admin_tag]`: what admins show before their name in chat.
@@ -236,6 +280,11 @@ struct ListConfig {
 }
 
 impl Config {
+    /// `[console]`: who may use the F9 console's tools.
+    pub fn console(&self) -> larp_net::proto::ConsoleAccess {
+        self.console
+    }
+
     /// `[admin_tag]` checked: a colour it can't read or a word that is
     /// empty, too long or has control characters stops the start.
     pub fn admin_tag(&self) -> Result<AdminTag, String> {
@@ -272,11 +321,6 @@ impl Config {
             tag.bold = b;
         }
         Ok(tag)
-    }
-
-    /// Whether a newer build may replace bundled resource files the host didn't change.
-    pub fn updates_resources(&self) -> bool {
-        self.update_resources.unwrap_or(true)
     }
 
     pub fn rules(&self, path: &Path) -> Result<larp_net::server::HostRules, String> {
@@ -331,12 +375,16 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     if args.same_build.is_none() && c.min_build.is_some() {
         args.same_build = Some(false);
     }
+    take!(stream_player_kib);
+    take!(stream_server_kib);
     take!(min_build);
     take!(old_builds);
     take!(time);
     take!(minute_ms);
     take!(resources);
+    take!(empty_world);
     take!(first_join);
+    take!(anticheat);
     take!(introduce);
     take!(key);
     if let Some(w) = c.weather
@@ -356,6 +404,17 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     {
         args.no_wanted = !w;
     }
+    if let Some(v) = c.idle_heartbeat
+        && !flag("no_idle_heartbeat")
+    {
+        args.no_idle_heartbeat = !v;
+    }
+    if let Some(v) = c.compact_voice
+        && !flag("no_compact_voice")
+    {
+        args.no_compact_voice = !v;
+    }
+    args.online = c.optional.iter().any(|v| matches!(v, OptionalResource::Online));
     if let Some(u) = c.update_resources
         && !flag("no_update_resources")
     {
@@ -548,7 +607,7 @@ pub fn remove_admin(path: &Path, key: &str) -> Result<(), String> {
 /// and the default resources. Leaves alone what is there, except bundled
 /// resource files a newer build may update ([`crate::bundled`], unless
 /// `update_resources` is off). Says what it did.
-pub fn init(dir: &Path, update_resources: bool) -> Result<Vec<String>, String> {
+pub fn init(dir: &Path, update_resources: bool, empty_world: bool) -> Result<Vec<String>, String> {
     let mut did = Vec::new();
     let mut write = |path: PathBuf, text: &str| -> Result<(), String> {
         if path.exists() {
@@ -565,6 +624,10 @@ pub fn init(dir: &Path, update_resources: bool) -> Result<Vec<String>, String> {
     write(dir.join("server.toml"), TEMPLATE)?;
     write(dir.join("admins.txt"), ADMINS_HEADER)?;
     let resources = dir.join("resources");
+    if empty_world {
+        std::fs::create_dir_all(&resources).map_err(|e| format!("resources: {e}"))?;
+        return Ok(did);
+    }
     // A resource update that can't be done is said, not a failed init: the
     // Docker entrypoint runs init before every start, and the server must
     // still start (the update left the folder as it was).
@@ -669,6 +732,20 @@ mod tests {
     }
 
     #[test]
+    fn anticheat_defaults_off_and_flags_win() {
+        let state = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.anticheat
+        };
+        assert!(!state(&["sixm-server"], ""));
+        assert!(!state(&["sixm-server"], TEMPLATE));
+        assert!(state(&["sixm-server"], "anticheat = true\n"));
+        assert!(state(&["sixm-server", "--anticheat"], "anticheat = false\n"));
+        assert!(toml::from_str::<Config>("anticheat = \"yes\"").is_err());
+    }
+
+    #[test]
     fn the_template_reads_and_flags_win() {
         let c: Config = toml::from_str(TEMPLATE).expect("the template is valid");
         let (mut a, m) = parse(&["sixm-server", "--max-players", "5"]);
@@ -704,6 +781,38 @@ mod tests {
         assert!(no_wanted(&server, "wanted = false"));
         assert!(no_wanted(&["sixm-server", "--no-wanted"], "wanted = true"), "the flag wins");
         assert!(toml::from_str::<Config>("wanted = 1").is_err());
+    }
+
+    #[test]
+    fn the_idle_heartbeat_is_on_unless_the_file_or_a_flag_says_off() {
+        let off = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.no_idle_heartbeat
+        };
+        let server = ["sixm-server"];
+        assert!(!off(&server, ""));
+        assert!(!off(&server, TEMPLATE));
+        assert!(!off(&server, "idle_heartbeat = true"));
+        assert!(off(&server, "idle_heartbeat = false"));
+        assert!(off(&["sixm-server", "--no-idle-heartbeat"], "idle_heartbeat = true"), "the flag wins");
+        assert!(toml::from_str::<Config>("idle_heartbeat = \"off\"").is_err());
+    }
+
+    #[test]
+    fn compact_voice_is_on_unless_the_file_or_a_flag_says_off() {
+        let off = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.no_compact_voice
+        };
+        let server = ["sixm-server"];
+        assert!(!off(&server, ""));
+        assert!(!off(&server, TEMPLATE));
+        assert!(!off(&server, "compact_voice = true"));
+        assert!(off(&server, "compact_voice = false"));
+        assert!(off(&["sixm-server", "--no-compact-voice"], "compact_voice = true"), "the flag wins");
+        assert!(toml::from_str::<Config>("compact_voice = \"no\"").is_err());
     }
 
     #[test]
@@ -875,6 +984,13 @@ mod tests {
         let mut given: Vec<String> = DEFAULT_RESOURCES.iter().map(|(path, _)| (*path).to_owned()).collect();
         given.sort();
         assert_eq!(given, found, "DEFAULT_RESOURCES and resources/ differ");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("optional");
+        found.clear();
+        files(&root, &root, &mut found);
+        found.sort();
+        let mut optional: Vec<String> = ONLINE.iter().map(|(path, _)| (*path).to_owned()).collect();
+        optional.sort();
+        assert_eq!(optional, found, "ONLINE and optional/ differ");
     }
 
     #[test]
@@ -897,10 +1013,32 @@ mod tests {
     }
 
     #[test]
+    fn empty_world_init_leaves_resources_under_owner_control() {
+        let dir = std::env::temp_dir().join(format!("sixm-init-empty-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        init(&dir, true, true).unwrap();
+        let resources = dir.join("resources");
+        assert_eq!(std::fs::read_dir(&resources).unwrap().count(), 0);
+        let custom = resources.join("custom");
+        std::fs::create_dir(&custom).unwrap();
+        let script = custom.join("server.luau");
+        std::fs::write(&script, "-- custom resource").unwrap();
+        init(&dir, true, true).unwrap();
+        assert_eq!(std::fs::read_dir(&resources).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), "-- custom resource");
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_dir(custom).unwrap();
+        std::fs::remove_dir(resources).unwrap();
+        std::fs::remove_file(dir.join("server.toml")).unwrap();
+        std::fs::remove_file(dir.join("admins.txt")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn init_and_admins() {
         let dir = std::env::temp_dir().join(format!("sixm-init-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let did = init(&dir, true).unwrap();
+        let did = init(&dir, true, false).unwrap();
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
         assert!(dir.join("resources/voice/server.luau").exists());
@@ -910,18 +1048,18 @@ mod tests {
         assert!(dir.join("resources/race/server.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
-        assert!(init(&dir, true).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
+        assert!(init(&dir, true, false).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
         // The Docker entrypoint runs init on every start: a host's edits must survive it.
         let edited = "max_players = 5\n";
         std::fs::write(dir.join("server.toml"), edited).unwrap();
         std::fs::write(dir.join("resources/chat/client.luau"), "-- mine\n").unwrap();
-        init(&dir, true).unwrap();
+        init(&dir, true, false).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("server.toml")).unwrap(), edited);
         assert_eq!(std::fs::read_to_string(dir.join("resources/chat/client.luau")).unwrap(), "-- mine\n");
         // A resource update that can't be done doesn't fail init (Docker runs it before every start).
         std::fs::remove_file(dir.join("resources/chat/server.luau")).unwrap();
         std::fs::create_dir_all(dir.join("resources/chat/server.luau/x")).unwrap();
-        let did = init(&dir, true).unwrap();
+        let did = init(&dir, true, false).unwrap();
         assert!(did.iter().any(|d| d.contains("were not updated") && d.contains("can't read")), "{did:?}");
         std::fs::remove_dir_all(dir.join("resources/chat/server.luau")).unwrap();
 

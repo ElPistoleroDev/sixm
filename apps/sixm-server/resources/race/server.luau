@@ -505,6 +505,7 @@ local function finish(id)
     if r.finished == 1 then r.firstAt = now() end
     for _, other in members() do net.emit(other, "race:finish", r.serial, id, clean(me.name), me.place, me.ms) end
     announce(string.format("%s finished %s in %s.", clean(me.name), ordinal(me.place), clock(me.ms)))
+    emit("race:finished", id, me.place, r.starters, r.name, r.token)
     for _, other in members() do
         if not r.racers[other].done then return end
     end
@@ -709,6 +710,9 @@ set_interval(250, function()
         end
     elseif r.state == "countdown" and t >= r.startAt then
         r.state = "running"
+        -- Freeze the field at GO: disconnects must not change earlier results.
+        r.starters = #r.order
+        r.token = string.format("race:%d:%d:%.6f", os.time(), r.serial, t)
         announce("Go!")
     elseif r.state == "running" then
         if t - r.startAt > RUN_LIMIT then return finish_race("Time is up.") end
@@ -1091,3 +1095,15 @@ end, {help = "car races: /race join, leave, list, status; admins: new, edit, cp,
 
 -- Players already here when races (re)start see the starts too.
 send_starts(-1)
+
+-- The tracks players can open, with their starts, for other resources (the
+-- events resource announces one now and then): {name, x, y, z} each.
+provide("tracks", function()
+    local list = {}
+    local all = saved_races()
+    for _, name in shown_names() do
+        local p = all[name].points[1]
+        table.insert(list, {name = name, x = p.x, y = p.y, z = p.z})
+    end
+    return list
+end)

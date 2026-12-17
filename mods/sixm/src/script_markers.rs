@@ -20,7 +20,7 @@
 //! trigger around the position. `_REMOVE_MARKER` takes the handle.
 //!
 //! Found by reading the title's handlers (`docs/dev/races.md`); the names
-//! of the three natives are from the public GTA VI hash database.
+//! of the three natives are from the public community hash database.
 
 use larp_mod_api::{Args, Mod, Vector3, game};
 
@@ -98,6 +98,10 @@ impl Desc {
         }
         d.vec4(kind.position_at, [at.x, at.y, at.z, 0.0]);
         d
+    }
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
     fn fits(&self, at: usize, len: usize) -> bool {
         at >= 8 && at + len <= SIZE

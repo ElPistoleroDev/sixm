@@ -7,7 +7,8 @@
 //! is pinged every 3 s), `ping <id>|all` pings at once. What a server's
 //! game does beyond that (chat and the rest) comes as its resources
 //! ([`crate::resources`]). A dropped connection is tried again, after 2 s and then waiting
-//! twice as long each time up to 30 s, until `disconnect`. A reload of sixm
+//! twice as long each time up to 30 s, until `disconnect`. A server never got into is
+//! given up after [`GIVE_UP_AFTER`] tries in a row, with a hint about what to check. A reload of sixm
 //! leaves for a moment and joins again at load: the server keeps the id
 //! (ids are the key's for as long as the server runs), and no one sees a
 //! leave. Dying keeps the connection: the game respawns the player. Everyone else shows as a puppet ([`crate::puppets`]).
@@ -208,6 +209,10 @@ struct Net {
     server: Option<String>,
     /// A dropped connection's next try, and the wait after that one.
     retry: Option<(Instant, Duration)>,
+    /// Whether this destination let us in at least once since it was chosen.
+    reached: bool,
+    /// Tries in a row that never got in (see [`GIVE_UP_AFTER`]).
+    unanswered: u32,
     /// The server's certificate fingerprint when joined from the list: every
     /// connection to it (tries again, rejoins) checks it.
     pin: Option<String>,
@@ -224,6 +229,8 @@ static NET: Mutex<Net> = Mutex::new(Net {
     record: None,
     server: None,
     retry: None,
+    reached: false,
+    unanswered: 0,
     pin: None,
     share_fluxer: false,
 });
@@ -245,6 +252,46 @@ static SHOTS: AtomicU32 = AtomicU32::new(0);
 /// to the last.
 const RETRY_FIRST: Duration = Duration::from_secs(2);
 const RETRY_MOST: Duration = Duration::from_secs(30);
+/// Tries in a row at a server that never let us in, before the game stops
+/// trying: the last server joined may be gone for good, or a firewall drops
+/// the game's traffic. Trying it forever only filled the console (2026-12-16).
+/// A server that was reached keeps being tried, as it may be restarting.
+pub(crate) const GIVE_UP_AFTER: u32 = 3;
+
+/// After a dropped connection: the tries in a row that never got in, and
+/// whether to stop trying. `hopeless` drops (refused, kicked) stop anyway.
+fn unanswered_after(reached: bool, hopeless: bool, before: u32) -> (u32, bool) {
+    if reached || hopeless {
+        return (0, false);
+    }
+    let tries = before.saturating_add(1);
+    (tries, tries >= GIVE_UP_AFTER)
+}
+
+#[test]
+fn a_server_never_reached_is_given_up_after_three_tries() {
+    assert_eq!(unanswered_after(false, false, 0), (1, false));
+    assert_eq!(unanswered_after(false, false, 1), (2, false));
+    assert_eq!(unanswered_after(false, false, 2), (3, true));
+    // Once in, a drop is a restart or a hiccup: keep trying.
+    assert_eq!(unanswered_after(true, false, 2), (0, false));
+    // Refused or kicked: the existing rule stops it, without counting.
+    assert_eq!(unanswered_after(false, true, 2), (0, false));
+}
+
+/// What a player is told when the game stops trying `addr`.
+fn give_up_text(addr: &str) -> String {
+    format!("{addr} didn't answer {GIVE_UP_AFTER} tries in a row, so the game stopped trying. \
+             Pick a server with players in the server list (F8). If none of them answers either, \
+             let the game (larp.exe or your runner) through your firewall: SixM uses UDP.")
+}
+
+#[test]
+fn the_give_up_text_names_the_server_and_what_to_check() {
+    let t = give_up_text("example.org:30120");
+    assert!(t.starts_with("example.org:30120 didn't answer 3 tries"), "{t}");
+    assert!(t.contains("F8") && t.contains("firewall") && t.contains("UDP"), "{t}");
+}
 
 /// The next number for something we send in order, after `prev`: the
 /// clock in 10 ms steps, so it goes on rising over a reload or a restart.
@@ -253,6 +300,14 @@ const RETRY_MOST: Duration = Duration::from_secs(30);
 pub(crate) fn rising_seq(prev: u32) -> u32 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_millis() / 10) as u32);
     if now.wrapping_sub(prev).wrapping_sub(1) < u32::MAX / 2 { now } else { prev.wrapping_add(1) }
+}
+
+/// How often [`set_name`] saved a name, so a copy of [`name`] knows when
+/// to read it again.
+static NAME_CHANGES: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn name_changes() -> u32 {
+    NAME_CHANGES.load(Ordering::Acquire)
 }
 
 pub fn name(m: &Mod) -> String {
@@ -273,6 +328,7 @@ pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
     let name = larp_net::names::softened(&name).ok_or("that name is not allowed; choose another")?;
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join("name.txt"), &name).map_err(|e| e.to_string())?;
+    NAME_CHANGES.fetch_add(1, Ordering::AcqRel);
     Ok(format!("name set to {name} (takes effect at the next connect)"))
 }
 
@@ -342,7 +398,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         let n = net();
         (n.pin.clone(), n.share_fluxer)
     };
-    let client = Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share).map_err(|e| format!("Check the address and port with the host. {e}"))?;
+    let client = Client::connect_streaming(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share, m.data_dir().join("stream-cache")).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
@@ -612,7 +668,24 @@ pub fn rejoin(m: &Mod) {
     let fresh = std::fs::metadata(&path).and_then(|md| md.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REJOIN_WITHIN);
     let note = std::fs::read_to_string(&path).ok().map(|a| a.trim().to_owned());
     let _ = std::fs::remove_file(&path);
-    if !fresh || note.as_ref().is_none_or(|a| a.is_empty()) {
+    let reload = fresh && note.as_ref().is_some_and(|a| !a.is_empty());
+    if std::env::var("SIXM_LAUNCH_JOIN").as_deref() == Ok("1") {
+        match crate::launch::at_start(&m.data_dir()) {
+            Ok(Some(choice)) if !reload => {
+                crate::menu::launch(choice);
+                return;
+            }
+            Err(()) if !reload => {
+                m.log("menu: invalid or expired launcher selection");
+                return;
+            }
+            // Back into the server the reload left: the choice is not joined
+            // later behind the player's back.
+            Ok(Some(_)) => crate::launch::handled(&m.data_dir()),
+            _ => {}
+        }
+    }
+    if !reload {
         let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
         // Story mode starts on your own, and online joins only a server it
         // joined online: a story server is joined from the list.
@@ -653,9 +726,24 @@ pub fn leave_for_good(m: &Mod) {
     disconnect_and_clear(m);
 }
 
+pub fn streams(choice:Option<&str>,token:Option<&str>)->Result<String,String> {
+    let files=with_client(|c|c.downloads.clone()).flatten().ok_or("no download session")?;
+    match choice {
+        None=>Ok(files.status(false).unwrap_or_else(||"No stream files offered".into())),
+        Some("cancel")=>{files.cancel(); Ok("Download cancelled".into())}
+        Some(c @ ("download"|"without"))=>{
+            files.answer(c,token.unwrap_or_default())?;
+            Ok(if c=="download" {"Download approved"} else {"Joining without files"}.into())
+        }
+        _=>Err("streams [download CODE|without CODE|cancel]".into()),
+    }
+}
+
 pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
     clear_replicas(m);
+    // Textures the server sent: the game's own go back where they can, and the player is told of what stays.
+    crate::stream_mount::left(m);
     was
 }
 
@@ -665,9 +753,10 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
 /// anew), so keeping them left each car and person twice once it sent them
 /// again (2026-12-12).
 fn clear_replicas(m: &Mod) {
+    crate::story::suppress_shops(m, false);
     net().wanted.stop(m);
     crate::tp::disconnected(m);
-    puppets::forget_far_bodies();
+    puppets::forget_connection();
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::vehicle_looks::reset_session();
@@ -677,6 +766,7 @@ fn clear_replicas(m: &Mod) {
     combat::reset();
     crate::things::stop();
     combat::disconnected(m);
+    crate::ipl_probe::clear_scan();
     crate::ride::reset(m);
     crate::radio::reset();
 }
@@ -711,6 +801,8 @@ pub fn disconnect() -> bool {
         let mut n = net();
         n.server = None;
         n.retry = None;
+        n.reached = false;
+        n.unanswered = 0;
         n.progress.cancel();
         n.pin = None;
         n.share_fluxer = false;
@@ -1100,8 +1192,28 @@ pub fn tick(m: &Mod) {
     let mut progress = n.progress;
     let mut story_notice = n.story_notice;
     if let Some(client) = n.client.as_ref() {
+        if let Some(text)=client.downloads.as_ref().and_then(|d|d.status(true)) {
+            console::line_from(m,"streams",&text,larp_mod_api::Tone::Value);
+            crate::ui::notify(m,&format!("F9: {text}"),5000);
+        }
+        // Files that finished downloading are given to the game once the server has let us in.
+        if let Some(d)=client.downloads.as_ref().filter(|_|client.joined()) {
+            crate::stream_mount::tick(m,d,n.server.as_deref().unwrap_or("this server"));
+        }
         let events = client.events();
         let view_now = client.view();
+        let empty_world = empty_world(&view_now);
+        if empty_world && crate::story::must_switch(m, false)
+        {
+            drop(n);
+            leave_for_good(m);
+            let hint = "This server requires Free Roam. Switch to Online and rejoin.";
+            crate::menu::refused(hint);
+            crate::ui::notify(m, hint, 8000);
+            console::line_from(m, "net", hint, larp_mod_api::Tone::Warn);
+            return;
+        }
+        crate::story::suppress_shops(m, empty_world);
         // Even a teleport or a missing body can skip the later NPC tick.
         if view_now.id.is_none() || !crate::story::free(m) { npcs::stock_tick(m); }
         crate::scene::tick(m, client);
@@ -1151,6 +1263,7 @@ pub fn tick(m: &Mod) {
                 crate::vehicle_looks::reset_session();
                 crate::scene::reset();
                 crate::radio::reset();
+                crate::voice::set_radio_armed(false);
                 crate::npcs::set_traffic(true);
                 // The server may keep story players and free roam apart.
                 let story = crate::story::active(m);
@@ -1193,6 +1306,17 @@ pub fn tick(m: &Mod) {
                 crate::npcs::set_traffic(on);
                 m.log(&format!("npcs: traffic sharing {}", if on { "on" } else { "off" }));
             }
+            // The server says whether the player is on a radio channel: only then does the Radio key do anything.
+            if let Event::Script { name, args } = &e
+                && name == "sixm:voice:radio"
+            {
+                crate::voice::set_radio_armed(
+                    args.first().and_then(|v| v.as_bool()).unwrap_or(false),
+                );
+            }
+            if matches!(e, Event::Disconnected(_) | Event::Refused(_)) {
+                crate::voice::set_radio_armed(false);
+            }
             if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"
                 && crate::crash::enabled()
@@ -1201,6 +1325,14 @@ pub fn tick(m: &Mod) {
                 // but not with the player's reports off.
                 let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
                 let _ = send_flight(m, &format!("bug{id}"), crate::recorder::current(), "bug");
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:doors1"
+            {
+                if empty_world {
+                    crate::door_probe::snapshot(m, args);
+                }
+                continue;
             }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
@@ -1233,6 +1365,7 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Connected { .. } => {
                     crate::update::server::joined(m, view_now.same_build);
+                    crate::outfit::server_same_build(view_now.same_build);
                     crate::ui::notify(&m, &format!("sixm: {e}"), 3000);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Good);
                 }
@@ -1247,7 +1380,12 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Disconnected(why) => {
                     crate::menu::join_dropped(drop_text(why));
-                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
+                    // Which server: an auto-join at start tries the last one by itself.
+                    let line = match n.server.as_deref() {
+                        Some(addr) => format!("disconnected from {addr}: {why}"),
+                        None => format!("{e}"),
+                    };
+                    console::line_from(m, "net", &line, larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                     crate::ending::link_lost();
                 }
@@ -1263,6 +1401,10 @@ pub fn tick(m: &Mod) {
                 }
             }
             if let Some(line)=puppets::ped_admission::report(crate::crash::enabled) { client.emit("sixm:stats",vec![line.into()]); }
+            if let Some(line)=crate::create_line::report() {
+                m.log(&line);
+                if crate::crash::enabled() { client.emit("sixm:stats",vec![line.into()]); }
+            }
             let mut delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = delivery.due(Instant::now()) {
                 if let Some(f) = &r.fatal {
@@ -1292,7 +1434,17 @@ pub fn tick(m: &Mod) {
             Some((_, w)) => (w * 2).min(RETRY_MOST),
             None => RETRY_FIRST,
         };
-        if hopeless || n.server.is_none() {
+        let (unanswered, give_up) = unanswered_after(n.reached, hopeless || n.server.is_none(), n.unanswered);
+        n.unanswered = unanswered;
+        if give_up && let Some(addr) = n.server.take() {
+            n.progress.cancel();
+            n.retry = None;
+            n.unanswered = 0;
+            let text = give_up_text(&addr);
+            console::line_from(m, "net", &text, larp_mod_api::Tone::Warn);
+            m.log(&format!("net: stopped trying {addr}: never got in after {GIVE_UP_AFTER} tries"));
+            crate::ui::notify(&m, &format!("SixM: {addr} didn't answer. Pick a server in the list (F8)."), 8000);
+        } else if hopeless || n.server.is_none() {
             n.progress.cancel();
             n.server = None;
             crate::ui::notify(&m, &format!("SixM: {}", drop_text(&why)), 5000);
@@ -1334,6 +1486,8 @@ pub fn tick(m: &Mod) {
     crate::low_fps::joined(connected);
     if connected {
         n.progress.cancel();
+        n.reached = true;
+        n.unanswered = 0;
     } else if !matches!(n.progress, JoinProgress::Quiet)
         && let Some(note) = n.progress.milestone(Instant::now())
     {
@@ -1345,6 +1499,7 @@ pub fn tick(m: &Mod) {
     }
     let firing = connected && game::player_ped(m).is_some_and(|p| world::shooting(m, p));
     if firing {
+        crate::pvplog::line("shot", "");
         SHOT.store(true, Ordering::Relaxed);
         let n = SHOTS.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 10 || n % 50 == 0 {
@@ -1398,6 +1553,7 @@ pub fn tick(m: &Mod) {
                 m.log(&format!("net: sending our position, number {sent}: ({:.1}, {:.1}, {:.1})", state.pos[0], state.pos[1], state.pos[2]));
             }
             c.send_state(state);
+            crate::pvplog::sent(&state, takeoff_bypass && !due);
         }
         if let Some((file, began, points, _)) = n.record.as_mut() {
             let s = state;
@@ -1452,6 +1608,7 @@ pub fn tick(m: &Mod) {
     puppets::unseen::flush(client);
     crate::nameplates::pick(&view);
     crate::recorder::sample(m, &view);
+    pvp_frame(m, &view, body, action, aimed);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
     if view.id.is_some() {
         if !crate::story::active(m) {
@@ -1475,6 +1632,44 @@ pub fn tick(m: &Mod) {
         }
         combat::fall::finish(m, &view);
     }
+}
+
+/// The fight log's lines of our own body: each frame while another player is
+/// near (`me`), and the round trips once a second (`net`).
+fn pvp_frame(m: &Mod, view: &larp_net::View, body: Option<larp_mod_api::Guid>, action: Option<u64>, aimed: Option<larp_mod_api::Guid>) {
+    if !crate::pvplog::on() {
+        return;
+    }
+    crate::pvplog::second(|| {
+        let mut text = format!("srv_rtt={} players={}", view.server_rtt.map_or(-1, |r| r.as_millis() as i64), view.players.len());
+        for (id, rtt) in &view.player_rtt {
+            text.push_str(&format!(" rtt{id}={}", rtt.as_millis()));
+        }
+        text
+    });
+    let Some(me) = body else { return };
+    if !crate::pvplog::me_due() {
+        return;
+    }
+    let Some(at) = game::coords(m, me) else { return };
+    let mut text = format!(
+        "pos={:.2},{:.2},{:.2} hd={:.1} spd={:.2} hp={} mel={} rag={}",
+        at.x, at.y, at.z,
+        world::heading(m, me).unwrap_or(-1.0),
+        world::speed(m, me),
+        game::health(m, me).unwrap_or(-1),
+        action.map_or("0".to_owned(), |serial| format!("{serial}")),
+        u8::from(world::is_ragdoll(m, me)),
+    );
+    // Whom the game has our blow aimed at, and where their copy stands here.
+    if let Some(target) = aimed {
+        let who = puppets::player_of(target).map_or("npc".to_owned(), |id| id.to_string());
+        text.push_str(&format!(" aimed={who}"));
+        if let Some(c) = game::coords(m, target) {
+            text.push_str(&format!(" aimed_at={:.2},{:.2},{:.2} aimed_m={:.2}", c.x, c.y, c.z, c.distance(at)));
+        }
+    }
+    crate::pvplog::line("me", &text);
 }
 
 /// Starts (`name`) or stops (`stop`) recording the player's path.
@@ -1513,6 +1708,21 @@ pub fn destination() -> Option<(String, Option<String>)> {
 pub(crate) fn sample_clock() -> u32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+pub(crate) fn empty_world(view: &larp_net::View) -> bool {
+    view.id.is_some()
+        && view.mod_bits & larp_net::world::EMPTY_WORLD != 0
+        && view.world_now().is_some_and(|world| world.empty_world)
+}
+
+pub(crate) fn tick_resources(m: &Mod) {
+    let network = net();
+    let loopback = network.server.as_deref()
+        .and_then(|address| address.parse::<std::net::SocketAddr>().ok())
+        .is_some_and(|address| address.ip().is_loopback());
+    let client = network.client.as_ref();
+    resources::tick(m, client, client.map(Client::view), loopback);
 }
 
 pub fn view() -> Option<larp_net::View> {

@@ -205,6 +205,9 @@ pub struct World {
     pub weather: u32,
     /// The game's ambient peds and traffic: off, every client clears them.
     pub ambient: bool,
+    /// Free Roam with built-in map icons hidden, for peers that agreed to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub empty_world: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather_segment: Option<WeatherSegment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,9 +216,11 @@ pub struct World {
     pub people: Option<Density>,
 }
 
+fn is_false(value: &bool) -> bool { !value }
+
 impl Default for World {
     fn default() -> Self {
-        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true, weather_segment: None, traffic: None, people: None }
+        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true, empty_world: false, weather_segment: None, traffic: None, people: None }
     }
 }
 
@@ -367,7 +372,7 @@ pub struct NetObject {
     /// Older servers leave it 0; older clients ignore it.
     #[serde(default)]
     pub owner_epoch: u32,
-    /// Versioned full vehicle appearance (kit, preset, up to 64 fitted mod items).
+    /// Versioned full vehicle appearance (kit, preset, up to 256 fitted mod items).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub looks: Option<VehicleLooks>,
 }
@@ -379,7 +384,12 @@ pub struct VehiclePaint {
 }
 
 /// Maximum fitted vehicle mod items carried in [`VehicleLooks::parts`].
-pub const MAX_VEHICLE_LOOKS_PARTS: usize = 64;
+pub const MAX_VEHICLE_LOOKS_PARTS: usize = 256;
+const LEGACY_PARTS: usize = 64;
+const LOOK_BODY: usize = 6400; // compact full-width JSON peaks at 6357
+fn parts_limit(bits: u32) -> usize {
+    if bits & crate::world::LARGE_LOOKS != 0 { MAX_VEHICLE_LOOKS_PARTS } else { LEGACY_PARTS }
+}
 
 /// Verified 1.0.2.1 vehicle mod slot hashes prioritized first during canonicalization
 /// so paint and livery are never truncated above [`MAX_VEHICLE_LOOKS_PARTS`].
@@ -430,7 +440,7 @@ pub fn order_vehicle_looks_parts(
     (all, complete)
 }
 
-/// Full versioned vehicle appearance: kit, preset, and up to 64 fitted
+/// Full versioned vehicle appearance: kit, preset, and up to 256 fitted
 /// `(slot_hash, item_hash)` mod items covering paint, liveries, lightbars,
 /// and body mods. Carried as an optional payload on [`NetObject`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,7 +451,7 @@ pub struct VehicleLooks {
     pub model: u64,
     pub kit: u32,
     pub preset: u32,
-    /// Installed `(slot_hash, item_hash)` pairs, canonicalized, up to 64.
+    /// Installed `(slot_hash, item_hash)` pairs, canonicalized, up to 256 (64 without LARGE_LOOKS).
     #[serde(default)]
     pub parts: Vec<(u32, u32)>,
     /// `true` when `parts` represents every fitted item (receiver may remove extras).
@@ -451,6 +461,12 @@ pub struct VehicleLooks {
     pub extras_mask: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dirt_level: Option<u8>,
+    /// The preset a script spawned this car in (`spawn_car` with `version`).
+    /// Only the server sets it, and it stays through every later look, so a
+    /// game whose copy has another kit puts it on before the parts. Older
+    /// games ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_preset: Option<u32>,
 }
 
 impl Default for VehicleLooks {
@@ -464,11 +480,21 @@ impl Default for VehicleLooks {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         }
     }
 }
 
 impl VehicleLooks {
+    // Only project canonical copies. Never shorten the server's authoritative revision.
+    pub(crate) fn for_peer(&mut self, bits: u32) {
+        let limit = parts_limit(bits);
+        if self.parts.len() > limit {
+            self.parts.truncate(limit);
+            self.parts_complete = false;
+        }
+    }
+
     /// Returns a canonically ordered, deduplicated, and capped copy.
     pub fn canonicalized(&self) -> Self {
         let (parts, complete) = order_vehicle_looks_parts(self.parts.iter().copied());
@@ -481,6 +507,7 @@ impl VehicleLooks {
             parts_complete: self.parts_complete && complete,
             extras_mask: self.extras_mask,
             dirt_level: self.dirt_level,
+            spawn_preset: self.spawn_preset,
         }
     }
 
@@ -571,6 +598,40 @@ impl NetObject {
         true
     }
 
+    // An old owner cannot report removals or changes in the unseen suffix.
+    pub(crate) fn cache_peer_looks(&mut self, owner: u32, looks: VehicleLooks, bits: u32) -> LooksCacheResult {
+        let limit = parts_limit(bits);
+        if self.owner != owner || looks.parts.len() > limit { return LooksCacheResult::Rejected; }
+        if let Some(old) = self.looks.as_ref().filter(|old| old.model == looks.model && old.parts.len() > limit) {
+            // Changing kits/presets can change what the entire fitted list means.
+            if looks.version <= old.version || looks.kit != old.kit || looks.preset != old.preset {
+                return LooksCacheResult::Rejected;
+            }
+            let mut merged = old.clone();
+            // These explicit values have no effect on part membership.
+            merged.extras_mask = looks.extras_mask.or(old.extras_mask);
+            merged.dirt_level = looks.dirt_level.or(old.dirt_level);
+            // Replace only an existing, unambiguous, visible paint/livery slot.
+            // An omitted pair never removes anything, irrespective of completeness.
+            let incoming = looks.canonicalized();
+            for slot in PRIORITY_VEHICLE_LOOK_SLOTS {
+                let mut old_slots = old.parts.iter().enumerate().filter(|(_, pair)| pair.0 == slot);
+                let Some((index, &(_, prior))) = old_slots.next() else { continue };
+                if index >= limit || old_slots.next().is_some() { continue; }
+                let mut new_slots = incoming.parts.iter().filter(|pair| pair.0 == slot);
+                let Some(&(_, item)) = new_slots.next() else { continue };
+                if item == prior || new_slots.next().is_some() || merged.parts.iter().any(|pair| pair.1 == item) {
+                    continue;
+                }
+                merged.parts[index].1 = item;
+            }
+            if merged == *old { return LooksCacheResult::Unchanged; }
+            merged.version = looks.version;
+            return self.cache_looks(owner, merged);
+        }
+        self.cache_looks(owner, looks)
+    }
+
     /// Caches a versioned [`VehicleLooks`] baseline or revision from `owner`.
     /// Rejects wrong owners, model mismatches on vehicle objects, empty payloads,
     /// and stale/non-increasing versions for the same model. Also keeps legacy
@@ -579,9 +640,11 @@ impl NetObject {
         if self.owner != owner {
             return LooksCacheResult::Rejected;
         }
-        let Some(looks) = looks.checked() else {
+        let Some(mut looks) = looks.checked() else {
             return LooksCacheResult::Rejected;
         };
+        // The spawn's preset is the server's: what a game sends never sets it.
+        looks.spawn_preset = self.looks.as_ref().and_then(|l| l.spawn_preset);
         if self.kind == ObjectKind::Vehicle && looks.model != self.model {
             return LooksCacheResult::Rejected;
         }
@@ -601,6 +664,74 @@ impl NetObject {
         }
         self.looks = Some(looks);
         LooksCacheResult::Updated
+    }
+
+    /// Replaces the looks of this car with `set` (a script's: its version and
+    /// model are ignored) and returns the version now stored. Setting what is
+    /// already stored changes nothing, and dirt left out stays as stored.
+    /// Refuses what a client could not send: not a car, no kit (a game fits nothing for a kit that is not the
+    /// model's own), too many parts, a part with no slot or item, a slot or
+    /// an item twice, or nothing at all. The preset is not a script's to set:
+    /// no game applies one from remote data, so what is stored stays.
+    pub(crate) fn set_looks(&mut self, set: VehicleLooks) -> Result<u32, &'static str> {
+        if self.kind != ObjectKind::Vehicle || self.street.is_some() {
+            return Err("not a car");
+        }
+        if set.parts.len() > MAX_VEHICLE_LOOKS_PARTS {
+            return Err("too many parts");
+        }
+        let bad = |v: u32| v == 0 || v == u32::MAX;
+        if set.kit == u32::MAX || set.parts.iter().any(|&(slot, item)| bad(slot) || bad(item)) {
+            return Err("a hash is not valid");
+        }
+        if set.kit == 0 {
+            return Err("a kit is needed");
+        }
+        let mut items: Vec<u32> = set.parts.iter().map(|p| p.1).collect();
+        items.sort_unstable();
+        if items.windows(2).any(|w| w[0] == w[1]) {
+            return Err("an item is listed twice");
+        }
+        let mut slots: Vec<u32> = set.parts.iter().map(|p| p.0).collect();
+        slots.sort_unstable();
+        if slots.windows(2).any(|w| w[0] == w[1]) {
+            return Err("a slot is listed twice");
+        }
+        let prev = self.looks.as_ref().map_or(0, |l| l.version);
+        let last = self.looks.as_ref().filter(|l| l.kit == set.kit);
+        let mut parts = set.parts;
+        if let Some(last) = last {
+            parts.extend(last.parts.iter().copied().filter(|(slot, item)| {
+                slots.binary_search(slot).is_err() && items.binary_search(item).is_err()
+            }));
+        }
+        if parts.len() > MAX_VEHICLE_LOOKS_PARTS {
+            return Err("too many parts");
+        }
+        // A set that gives no dirt leaves the stored dirt as it is.
+        let dirt_level = set.dirt_level.or(self.looks.as_ref().and_then(|l| l.dirt_level));
+        let looks = VehicleLooks {
+            version: prev.max(1),
+            model: self.model,
+            preset: self.looks.as_ref().map_or(0, |l| l.preset),
+            kit: set.kit,
+            parts,
+            parts_complete: last.is_none_or(|l| l.parts_complete),
+            extras_mask: last.and_then(|l| l.extras_mask),
+            dirt_level,
+            spawn_preset: self.looks.as_ref().and_then(|l| l.spawn_preset),
+        };
+        let Some(canon) = looks.checked() else {
+            return Err("no looks given");
+        };
+        if self.looks.as_ref().is_some_and(|l| *l == canon) {
+            return Ok(prev);
+        }
+        let version = prev.checked_add(1).ok_or("looks can not change again")?;
+        match self.cache_looks(self.owner, VehicleLooks { version, ..canon }) {
+            LooksCacheResult::Updated => Ok(version),
+            _ => Err("no looks given"),
+        }
     }
 }
 
@@ -749,8 +880,14 @@ pub enum ClientMsg {
     EnrollStreet { session:u64, request:u32, model:u64, pos:[f32;3], heading:f32 },
     VehiclePaint { object: u32, epoch: u64, model: u64, paint: VehiclePaint },
     VehicleLooks { object: u32, looks: VehicleLooks },
-    /// Our object goes, for everyone.
-    Remove { object: u32 },
+    /// Our object goes, for everyone. `culled`: our game took it away
+    /// itself (an NPC it no longer keeps), not we: the server may hand it to
+    /// another player who sees it instead. Older servers ignore it.
+    Remove {
+        object: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        culled: Option<bool>,
+    },
     /// Leaving: `code` is the game's exit code when the game itself is ending
     /// (0: closed), none when only leaving the server. Older clients send no
     /// code and older servers ignore it.
@@ -777,9 +914,15 @@ pub enum ServerMsg {
         nonce: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fluxer_required: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        catalogue: Option<String>,
     },
     /// In: your id, everyone already here, and the resources to run.
     Welcome {
+        /// Which families of the F9 console's tools this player may use
+        /// here ([`console`] bits). None (an older server): all of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        console: Option<u32>,
         id: u32,
         players: Vec<PlayerInfo>,
         world: World,
@@ -1242,6 +1385,10 @@ pub fn decode_radio(b: &[u8]) -> Option<(EntityRef, u32, VehicleRadio)> {
 /// pose is: tag, who (0 from a client), a count, then the codec's bytes
 /// (`mods/sixm/VOICE.md`). Peers that do not know the tag drop it.
 const VOICE: u8 = 5;
+/// A voice frame sent while the player holds their Radio key: tag 5's layout
+/// under its own tag, client to server only. The server relays it as tag 5.
+/// A server that does not know the tag drops it.
+const VOICE_RADIO: u8 = 8;
 pub const MAX_VOICE: usize = 400;
 pub const LEGACY_VOICE_LEN: usize = 161;
 pub const LEGACY_VOICE_MARKER: u8 = 0x61;
@@ -1255,6 +1402,14 @@ pub fn voice_extension(frame: &[u8]) -> Option<(&[u8], &[u8])> {
     (1..=MAX_OPUS_VOICE).contains(&opus.len()).then_some((&frame[..LEGACY_VOICE_LEN], opus))
 }
 
+/// The Opus packet of a compact voice frame: [`OPUS_VOICE_MARKER`] and the packet, without
+/// the 8 kHz prefix. Only a server sends one, to a game that agreed to
+/// [`crate::world::COMPACT_VOICE`]; it is the tail of a [`voice_extension`] frame.
+pub fn compact_voice(frame: &[u8]) -> Option<&[u8]> {
+    let opus = frame.strip_prefix(&[OPUS_VOICE_MARKER])?;
+    (1..=MAX_OPUS_VOICE).contains(&opus.len()).then_some(opus)
+}
+
 pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     let mut b = vec![VOICE];
     b.extend_from_slice(&from.to_le_bytes());
@@ -1263,9 +1418,28 @@ pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     b
 }
 
+/// A frame of voice sent while the Radio key is held (see [`VOICE_RADIO`]).
+pub fn encode_voice_radio(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
+    let mut b = encode_voice(from, seq, frame);
+    b[0] = VOICE_RADIO;
+    b
+}
+
+/// `(radio, seq, frame)` of a voice datagram a client sent: `radio` if it was
+/// sent with the Radio key held. What [`decode_voice`] reads is never radio.
+pub fn decode_voice_marked(b: &[u8]) -> Option<(bool, u32, &[u8])> {
+    let radio = *b.first()? == VOICE_RADIO;
+    voice_tagged(b, if radio { VOICE_RADIO } else { VOICE })
+        .map(|(_, seq, frame)| (radio, seq, frame))
+}
+
 /// `(from, seq, frame)` of a voice datagram.
 pub fn decode_voice(b: &[u8]) -> Option<(u32, u32, &[u8])> {
-    if *b.first()? != VOICE || b.len() > 9 + MAX_VOICE {
+    voice_tagged(b, VOICE)
+}
+
+fn voice_tagged(b: &[u8], tag: u8) -> Option<(u32, u32, &[u8])> {
+    if *b.first()? != tag || b.len() > 9 + MAX_VOICE {
         return None;
     }
     let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
@@ -1481,14 +1655,61 @@ pub(crate) async fn write_msg_within<T: Serialize>(send: &mut quinn::SendStream,
 /// bytes for a length.) The channel ends after the stream's end or an error,
 /// which it gives as the last item.
 pub fn reader<T: for<'de> Deserialize<'de> + Send + 'static>(
-    mut recv: quinn::RecvStream,
+    recv: quinn::RecvStream,
+) -> tokio::sync::mpsc::UnboundedReceiver<Result<Option<T>, crate::Error>> {
+    filtered_reader(recv, |_, _| true)
+}
+
+fn within_looks_budget(msg: &ClientMsg, bytes: usize, bits: u32) -> bool {
+    match msg {
+        ClientMsg::VehicleLooks { looks, .. } => bytes <= LOOK_BODY && looks.parts.len() <= parts_limit(bits),
+        _ => true,
+    }
+}
+
+fn filtered_reader<T: for<'de> Deserialize<'de> + Send + 'static>(
+    mut recv: quinn::RecvStream, accept: impl Fn(&T, usize) -> bool + Send + 'static,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Result<Option<T>, crate::Error>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
-            let msg = read_msg::<T>(&mut recv).await;
+            let msg = match read_sized::<T>(&mut recv, MAX_MESSAGE).await {
+                Ok(Some((m, bytes))) if !accept(&m, bytes) => continue,
+                other => other.map(|m| m.map(|(value, _)| value)),
+            };
             let last = !matches!(msg, Ok(Some(_)));
             if tx.send(msg).is_err() || last {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// A reliable reader of a client's messages with bounded decoded read-ahead,
+/// dropping car looks beyond what was agreed (`bits`).
+pub(crate) fn bounded_client_reader(
+    recv: quinn::RecvStream,
+    bits: u32,
+    capacity: usize,
+) -> tokio::sync::mpsc::Receiver<Result<Option<ClientMsg>, crate::Error>> {
+    bounded_filtered_reader(recv, capacity, move |msg, bytes| within_looks_budget(msg, bytes, bits))
+}
+
+fn bounded_filtered_reader<T: for<'de> Deserialize<'de> + Send + 'static>(
+    mut recv: quinn::RecvStream,
+    capacity: usize,
+    accept: impl Fn(&T, usize) -> bool + Send + 'static,
+) -> tokio::sync::mpsc::Receiver<Result<Option<T>, crate::Error>> {
+    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
+    tokio::spawn(async move {
+        loop {
+            let msg = match read_sized::<T>(&mut recv, MAX_MESSAGE).await {
+                Ok(Some((m, bytes))) if !accept(&m, bytes) => continue,
+                other => other.map(|m| m.map(|(value, _)| value)),
+            };
+            let last = !matches!(msg, Ok(Some(_)));
+            if tx.send(msg).await.is_err() || last {
                 break;
             }
         }
@@ -1503,6 +1724,13 @@ pub async fn read_msg<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream
 
 /// [`read_msg`], of at most `most` bytes.
 pub async fn read_msg_within<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream, most: usize) -> Result<Option<T>, crate::Error> {
+    Ok(read_sized::<T>(recv, most).await?.map(|(value, _)| value))
+}
+
+// Keep the actual frame length, including whitespace and ignored fields.
+async fn read_sized<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream, most: usize)
+    -> Result<Option<(T, usize)>, crate::Error>
+{
     let mut len = [0u8; 4];
     match recv.read_exact(&mut len).await {
         Ok(()) => {}
@@ -1515,7 +1743,7 @@ pub async fn read_msg_within<T: for<'de> Deserialize<'de>>(recv: &mut quinn::Rec
     }
     let mut body = vec![0u8; len];
     recv.read_exact(&mut body).await.map_err(|e| crate::Error::Io(e.to_string()))?;
-    Ok(Some(serde_json::from_slice(&body)?))
+    Ok(Some((serde_json::from_slice(&body)?, len)))
 }
 
 #[cfg(test)]
@@ -1598,6 +1826,23 @@ mod tests {
     }
 
     #[test]
+    fn compact_voice_is_the_tail_of_a_dual_frame() {
+        let mut dual = vec![128; LEGACY_VOICE_LEN];
+        dual[0] = LEGACY_VOICE_MARKER;
+        dual.extend([OPUS_VOICE_MARKER, 50, 60]);
+        let (_, opus) = voice_extension(&dual).unwrap();
+        assert_eq!(compact_voice(&dual[LEGACY_VOICE_LEN..]), Some(opus));
+        assert_eq!(compact_voice(&dual), None, "a dual frame is not compact");
+        assert_eq!(voice_extension(&dual[LEGACY_VOICE_LEN..]), None, "nor the other way");
+        assert_eq!(compact_voice(&[OPUS_VOICE_MARKER]), None, "no packet");
+        let mut long = vec![OPUS_VOICE_MARKER; 2 + MAX_OPUS_VOICE];
+        assert_eq!(compact_voice(&long), None);
+        long.pop();
+        assert_eq!(compact_voice(&long).map(<[u8]>::len), Some(MAX_OPUS_VOICE));
+        assert_eq!(compact_voice(&[]), None);
+    }
+
+    #[test]
     fn radio_round_trips_and_old_decoders_drop_it() {
         let radio = VehicleRadio {
             flags: RADIO_ENABLED | RADIO_HAS_TRACK,
@@ -1625,6 +1870,30 @@ mod tests {
         let mut bad_kind = encode_radio(EntityRef::Player(1), 1, radio);
         bad_kind[1] = 2;
         assert!(decode_radio(&bad_kind).is_none());
+    }
+
+    #[test]
+    fn a_voice_frame_sent_with_the_radio_key_held_has_a_tag_of_its_own() {
+        let frame = [0x61, 128, 7];
+        let (plain, radio) = (encode_voice(0, 9, &frame), encode_voice_radio(0, 9, &frame));
+        // The same layout under another tag.
+        assert_eq!(plain[1..], radio[1..]);
+        assert_ne!(plain[0], radio[0]);
+        assert_eq!(decode_voice_marked(&plain), Some((false, 9, &frame[..])));
+        assert_eq!(decode_voice_marked(&radio), Some((true, 9, &frame[..])));
+        // What the server relays, and what a listener reads, is tag 5 whatever was sent: never the radio tag.
+        assert_eq!(decode_voice(&plain), Some((0, 9, &frame[..])));
+        assert!(decode_voice(&radio).is_none());
+        // A server before the tag drops it cleanly: no datagram decoder it has reads it.
+        assert!(Datagram::decode(&radio).is_none());
+        assert!(decode_pose(&radio).is_none());
+        assert!(decode_object_pose(&radio).is_none());
+        assert!(decode_radio(&radio).is_none());
+        // Bounded as a plain frame is, and truncation is rejected.
+        assert!(decode_voice_marked(&radio[..8]).is_none());
+        assert!(decode_voice_marked(&encode_voice_radio(0, 1, &[0; MAX_VOICE + 1])).is_none());
+        assert!(decode_voice_marked(&encode_voice_radio(0, 1, &[0; MAX_VOICE])).is_some());
+        assert!(decode_voice_marked(&[]).is_none());
     }
 
     #[test]
@@ -2230,6 +2499,138 @@ mod vehicle_paint_tests {
     }
 
     #[test]
+    fn a_scripts_looks_are_checked_versioned_and_stored_for_the_owner() {
+        let car = || -> NetObject {
+            serde_json::from_str(
+                r#"{"id":8,"owner":2,"kind":"vehicle","model":77,"pos":[0,0,0],"heading":0}"#,
+            )
+            .unwrap()
+        };
+        let set = |kit: u32, parts: Vec<(u32, u32)>| VehicleLooks {
+            kit,
+            parts,
+            ..VehicleLooks::default()
+        };
+        let mut o = car();
+        assert_eq!(
+            o.set_looks(set(5, vec![(VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x10)])),
+            Ok(1)
+        );
+        let stored = o.looks.clone().unwrap();
+        assert_eq!(
+            (
+                stored.version,
+                stored.model,
+                stored.kit,
+                stored.parts_complete
+            ),
+            (1, 77, 5, true)
+        );
+        // The same again changes nothing; any other change is the next version.
+        assert_eq!(
+            o.set_looks(set(5, vec![(VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x10)])),
+            Ok(1)
+        );
+        assert_eq!(o.looks, Some(stored));
+        assert_eq!(
+            o.set_looks(set(5, vec![(VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x11)])),
+            Ok(2)
+        );
+        // The script's version and model are not trusted; dirt is kept.
+        let sneaky = VehicleLooks {
+            version: 40,
+            model: 99,
+            dirt_level: Some(200),
+            ..set(5, vec![(1, 2)])
+        };
+        assert_eq!(o.set_looks(sneaky), Ok(3));
+        let stored = o.looks.as_ref().unwrap();
+        assert_eq!(
+            (stored.version, stored.model, stored.dirt_level),
+            (3, 77, Some(200))
+        );
+
+        // What a game would not have sent is refused, and nothing changes.
+        let before = o.looks.clone();
+        let many = (1..=MAX_VEHICLE_LOOKS_PARTS as u32 + 1)
+            .map(|i| (i, i))
+            .collect();
+        for (bad, why) in [
+            (set(5, many), "too many parts"),
+            (set(5, vec![(0, 1)]), "a hash is not valid"),
+            (set(5, vec![(1, u32::MAX)]), "a hash is not valid"),
+            (set(u32::MAX, vec![(1, 2)]), "a hash is not valid"),
+            (set(5, vec![(1, 7), (2, 7)]), "an item is listed twice"),
+            (set(5, vec![(1, 7), (1, 8)]), "a slot is listed twice"),
+            (set(0, vec![(1, 2)]), "a kit is needed"),
+            (set(0, vec![]), "a kit is needed"),
+        ] {
+            assert_eq!(o.set_looks(bad), Err(why));
+        }
+        assert_eq!(o.looks, before);
+        let full = (1..=MAX_VEHICLE_LOOKS_PARTS as u32)
+            .map(|i| (i, i))
+            .collect();
+        assert_eq!(o.set_looks(set(5, full)), Ok(4));
+        // A set with no dirt leaves the stored dirt as it is, and then the same set is no revision.
+        assert_eq!(o.looks.as_ref().and_then(|l| l.dirt_level), Some(200));
+        let again = o.looks.clone();
+        let full = (1..=MAX_VEHICLE_LOOKS_PARTS as u32).map(|i| (i, i)).collect();
+        assert_eq!(o.set_looks(set(5, full)), Ok(4));
+        assert_eq!(o.looks, again);
+        // The preset a car was read with stays, so a set of the same looks is no new revision.
+        let mut read = car();
+        read.looks = Some(VehicleLooks { version: 3, model: 77, kit: 5, preset: 9, parts: vec![(1, 2)], ..VehicleLooks::default() });
+        assert_eq!(read.set_looks(set(5, vec![(1, 2)])), Ok(3));
+        assert_eq!(read.looks.as_ref().map(|l| l.preset), Some(9));
+
+        let old = read.looks.as_mut().unwrap();
+        old.parts_complete = false;
+        old.parts = vec![(1, 2), (3, 4), (5, 6)];
+        assert_eq!(read.set_looks(set(5, vec![(3, 8)])), Ok(4));
+        let kept = read.looks.as_ref().unwrap();
+        assert_eq!(kept.parts, [(1, 2), (3, 8), (5, 6)]);
+        assert!(!kept.parts_complete);
+        assert_eq!(read.set_looks(set(5, vec![(7, 8)])), Ok(5));
+        assert_eq!(read.looks.as_ref().unwrap().parts, [(1, 2), (5, 6), (7, 8)]);
+
+        // Only a car a game runs: a person, and ambient traffic.
+        let mut ped = car();
+        ped.kind = ObjectKind::Ped;
+        assert_eq!(ped.set_looks(set(5, vec![(1, 2)])), Err("not a car"));
+        let mut street = car();
+        street.street = Some((2, 1, 1));
+        assert_eq!(street.set_looks(set(5, vec![(1, 2)])), Err("not a car"));
+        // The last version cannot be passed.
+        let mut worn = car();
+        worn.looks = Some(VehicleLooks {
+            version: u32::MAX,
+            model: 77,
+            kit: 1,
+            ..VehicleLooks::default()
+        });
+        assert_eq!(
+            worn.set_looks(set(5, vec![(1, 2)])),
+            Err("looks can not change again")
+        );
+    }
+
+    #[test]
+    fn a_culled_remove_reads_as_a_plain_one_for_old_servers_and_back() {
+        // Old clients send no flag; new ones only add it for a cull.
+        let old: ClientMsg = serde_json::from_str(r#"{"t":"remove","object":7}"#).unwrap();
+        assert_eq!(old, ClientMsg::Remove { object: 7, culled: None });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"t":"remove","object":7}"#);
+        let culled = serde_json::to_string(&ClientMsg::Remove { object: 7, culled: Some(true) }).unwrap();
+        assert_eq!(culled, r#"{"t":"remove","object":7,"culled":true}"#);
+        // An older server's enum, without the field, still takes it.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum Old { Remove { object: u32 } }
+        assert_eq!(serde_json::from_str::<Old>(&culled).unwrap(), Old::Remove { object: 7 });
+    }
+
+    #[test]
     fn vehicle_looks_is_optional_and_old_and_new_wire_formats_interoperate() {
         let old_obj = r#"{"id":8,"owner":2,"kind":"vehicle","model":77,"pos":[0,0,0],"heading":0}"#;
         let mut o: NetObject = serde_json::from_str(old_obj).unwrap();
@@ -2255,6 +2656,7 @@ mod vehicle_paint_tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         assert_eq!(o.cache_looks(2, v1.clone()), LooksCacheResult::Updated);
         assert_eq!(
@@ -2274,6 +2676,7 @@ mod vehicle_paint_tests {
         assert_eq!(legacy.paint, o.paint);
 
         let new_welcome = ServerMsg::Welcome {
+            console: Some(console::ALL),
             id: 1,
             players: Vec::new(),
             world: World::default(),
@@ -2299,6 +2702,7 @@ mod vehicle_paint_tests {
     #[test]
     fn the_servers_own_build_in_the_welcome_is_optional_both_ways() {
         let welcome = |same_build| ServerMsg::Welcome {
+            console: None,
             id: 1,
             players: Vec::new(),
             world: World::default(),
@@ -2329,10 +2733,46 @@ mod vehicle_paint_tests {
     }
 
     #[test]
+    fn full_look_wire_and_admission_limits() {
+        use crate::world::LARGE_LOOKS;
+        for (n, expected) in [(64, 1749), (128, 3285), (256, 6357), (512, 12501)] {
+            let u = u32::MAX;
+            let looks = VehicleLooks {
+                version: u, model: u64::MAX, kit: u, preset: u,
+                parts: (0..n).map(|i| (u - i, u - i)).collect(),
+                parts_complete: false, extras_mask: Some(u), dirt_level: Some(u8::MAX),
+                spawn_preset: None,
+            };
+            let msg = ClientMsg::VehicleLooks { object: u, looks };
+            let size = checked_body(&msg, MAX_MESSAGE).unwrap().len();
+            assert_eq!(size, expected);
+            assert_eq!(within_looks_budget(&msg, size, 0), n <= 64);
+            assert_eq!(within_looks_budget(&msg, size, LARGE_LOOKS), n <= 256);
+            assert_eq!(within_looks_budget(&msg, LOOK_BODY, LARGE_LOOKS), n <= 256);
+            assert!(!within_looks_budget(&msg, LOOK_BODY + 1, LARGE_LOOKS));
+        }
+    }
+
+    #[test]
+    fn a_spawn_preset_stays_through_the_owners_looks_and_only_the_server_sets_it() {
+        let mut car = NetObject { auto_place: false, id: 3, owner: 2, kind: ObjectKind::Vehicle, model: 77, pos: [0.0; 3],
+            heading: 0.0, tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0,
+            looks: VehicleLooks { version: 1, model: 77, preset: 0x99, spawn_preset: Some(0x99), ..Default::default() }.checked() };
+        let full = VehicleLooks { version: 2, model: 77, kit: 0x900, preset: 0x99, parts: vec![(VEHICLE_LOOKS_SLOT_LIVERY, 0xC1)], ..Default::default() };
+        assert_eq!(car.cache_looks(2, full), LooksCacheResult::Updated);
+        assert_eq!(car.looks.as_ref().and_then(|l| l.spawn_preset), Some(0x99));
+
+        let mut plain = NetObject { looks: None, ..car.clone() };
+        let claimed = VehicleLooks { version: 1, model: 77, kit: 0x100, preset: 0x10, spawn_preset: Some(0x10), ..Default::default() };
+        assert_eq!(plain.cache_looks(2, claimed), LooksCacheResult::Updated);
+        assert_eq!(plain.looks.and_then(|l| l.spawn_preset), None);
+    }
+
+    #[test]
     fn vehicle_looks_revisions_enforce_monotonicity_cap_and_handoff_retention() {
-        // Cap at 64 parts while preserving priority paint/livery slots and marking incomplete.
+        // Cap at the negotiated maximum while preserving priority paint/livery slots and marking incomplete.
         let mut raw = Vec::new();
-        for i in 1..=70u32 {
+        for i in 1..=270u32 {
             raw.push((0x5000 + i, 0x8000 + i));
         }
         raw.push((VEHICLE_LOOKS_SLOT_LIVERY, 0xBBBB));
@@ -2375,6 +2815,7 @@ mod vehicle_paint_tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         assert_eq!(parked.cache_looks(1, v1.clone()), LooksCacheResult::Rejected);
         assert_eq!(parked.cache_looks(2, VehicleLooks { model: 78, ..v1.clone() }), LooksCacheResult::Rejected);
@@ -2423,6 +2864,7 @@ mod vehicle_paint_tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         assert_eq!(npc.cache_looks(4, cop_car_looks.clone()), LooksCacheResult::Updated);
         assert_eq!(npc.looks, Some(cop_car_looks.canonicalized()));
@@ -2455,4 +2897,87 @@ mod weather_compat {
         assert_eq!(mid.weather_segment.unwrap().fraction(),0.5);
         assert_eq!(mid.advanced(std::time::Duration::from_secs(8)).weather_segment.unwrap().fraction(),1.0);
     }
+}
+
+/// Who may use a family of the F9 console's tools on a server: `[console]`
+/// in `server.toml`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    /// Every player (the default: as before).
+    #[default]
+    All,
+    /// Only the server's admins (`admins.txt`, as for `/kick`).
+    Admin,
+    /// Nobody.
+    Off,
+}
+
+impl Access {
+    /// Whether a player, an admin or not, may.
+    pub fn lets(self, admin: bool) -> bool {
+        match self { Access::All => true, Access::Admin => admin, Access::Off => false }
+    }
+}
+
+/// `[console]`: who may use each family of the F9 console's tools. Only
+/// `cars` reaches the server (`share` and `drop`): it refuses those itself.
+/// The rest run in the player's own game, which refuses them when told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConsoleAccess {
+    /// `car`, `share`, `directcars`, `drop`.
+    pub cars: Access,
+    /// `spawn`, `clone`, `walker`, `find`, `walk`, `stop`, `obey`, `health`, `del`.
+    pub people: Access,
+    /// SixM's own `tp` (a resource's `/tp` keeps its own rules), `spawnpoint`.
+    pub moves: Access,
+    /// `eval`, `execute`, `nui press`.
+    pub code: Access,
+    /// `loopback`, `fakelook`, `marker`, `notice`.
+    pub tests: Access,
+}
+
+/// The families of the F9 console's tools, as bits in `Welcome`'s `console`.
+pub mod console {
+    pub const CARS: u32 = 1;
+    pub const PEOPLE: u32 = 2;
+    pub const MOVES: u32 = 4;
+    pub const CODE: u32 = 8;
+    pub const TESTS: u32 = 16;
+    pub const ALL: u32 = CARS | PEOPLE | MOVES | CODE | TESTS;
+    /// Each family's name, as in `[console]` and `console_access()`.
+    pub const NAMES: [(u32, &str); 5] = [(CARS, "cars"), (PEOPLE, "people"), (MOVES, "moves"), (CODE, "code"), (TESTS, "tests")];
+}
+
+impl ConsoleAccess {
+    /// The families a player may use here.
+    pub fn bits(&self, admin: bool) -> u32 {
+        [(self.cars, console::CARS), (self.people, console::PEOPLE), (self.moves, console::MOVES),
+            (self.code, console::CODE), (self.tests, console::TESTS)]
+            .into_iter().filter(|(a, _)| a.lets(admin)).fold(0, |b, (_, bit)| b | bit)
+    }
+    /// `bits` as a table for scripts: each family's name, and whether it may.
+    pub fn table(bits: u32) -> serde_json::Value {
+        serde_json::Value::Object(console::NAMES.iter().map(|(bit, name)| ((*name).to_owned(), (bits & bit != 0).into())).collect())
+    }
+    /// The access a family has.
+    pub fn of(&self, family: u32) -> Access {
+        match family {
+            console::CARS => self.cars, console::PEOPLE => self.people, console::MOVES => self.moves,
+            console::CODE => self.code, _ => self.tests,
+        }
+    }
+}
+
+#[test]
+fn console_access_is_open_by_default_and_admin_only_when_set() {
+    let open = ConsoleAccess::default();
+    assert_eq!(open.bits(false), console::ALL);
+    let set: ConsoleAccess = toml_like(r#"{"cars":"admin","code":"off"}"#);
+    assert_eq!(set.bits(false), console::PEOPLE | console::MOVES | console::TESTS);
+    assert_eq!(set.bits(true), console::ALL & !console::CODE);
+    assert!(serde_json::from_str::<ConsoleAccess>(r#"{"car":"admin"}"#).is_err(), "a misspelt family is an error");
+    assert!(serde_json::from_str::<ConsoleAccess>(r#"{"cars":"admins"}"#).is_err());
+    fn toml_like(s: &str) -> ConsoleAccess { serde_json::from_str(s).unwrap() }
 }

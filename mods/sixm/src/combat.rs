@@ -116,6 +116,8 @@ struct Combat {
     applied: Option<World>,
     weather: LocalWeather,
     clock_checked: Option<Instant>,
+    empty_icons_checked: Option<Instant>,
+    empty_icons: crate::markers::HiddenIcons,
     clock_logged: Option<Instant>,
     /// Counts since the connection, for `mod sixm fights`.
     hits_given: u32,
@@ -151,6 +153,8 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     applied: None,
     weather: LocalWeather::EMPTY,
     clock_checked: None,
+    empty_icons_checked: None,
+    empty_icons: crate::markers::HiddenIcons::new(),
     clock_logged: None,
     hits_given: 0,
     damage_given: 0,
@@ -205,6 +209,14 @@ pub fn reset() {
 /// On disconnect, restore the title's AI melee damage, and the police
 /// come as before.
 pub fn disconnected(m: &Mod) {
+    crate::money_hud::clear();
+    crate::player_limits::clear(m);
+    crate::door_probe::disconnected(m);
+    {
+        let mut c = combat();
+        c.empty_icons.restore();
+        c.empty_icons_checked = None;
+    }
     combat().swing_edge = SwingEdge::default();
     combat().holds = Holds::default();
     if combat().weather.release() { world::set_weather(m, 0); }
@@ -322,6 +334,11 @@ pub fn hold(m: &Mod, owner: &str, on: bool) -> bool {
     true
 }
 
+/// Whether any resource's `health.hold` keeps our player down now.
+pub fn held() -> bool {
+    combat().holds.any()
+}
+
 /// A resource stopped, failed to start, or unloaded: its hold goes.
 pub fn release_hold(owner: &str) {
     combat().holds.release(owner);
@@ -434,7 +451,8 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             if combat().dead.is_some() {
                 return;
             }
-            // God mode (an admin's, see `crate::god`): other players can't hurt us.
+            // Hurt-proof (an admin's /god, or any resource's `ped.set`, see
+            // `crate::god`): other players can't hurt us.
             if crate::god::on() {
                 return;
             }
@@ -452,6 +470,7 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             c.hits_taken += 1;
             c.damage_taken += damage;
             drop(c);
+            crate::pvplog::line("hit_rx", &format!("from={from} kind={:?} dmg={damage} bone={} wpn={:x} rag={} sent={}", impact.kind, impact.bone, weapon & 0xffff_ffff, u8::from(impact.ragdoll), u8::from(dispatched)));
             trace(m, "received", "game", damage, impact.bone);
         }
         Event::Respawned(id) => puppets::life_changed(id, view.id),
@@ -483,6 +502,7 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             }
             drop(c);
             let reason = match done { Ok(reason) | Err(reason) => reason };
+            crate::pvplog::line("swing_rx", &format!("from={from} target={} ok={} how={reason}", target.map_or("none".to_owned(), |t| t.to_string()), u8::from(done.is_ok())));
             trace(m, "received", reason, 0, -1);
         }
         Event::World(w) => {
@@ -647,7 +667,24 @@ fn set_health_keeps_the_cap_or_sets_nothing() {
 
 /// Every tick while connected: deaths, respawns, the world.
 pub fn tick(m: &Mod, client: &Client, view: &View, wanted: &mut crate::wanted::Sharing) -> Option<Guid> {
+    let empty = crate::net::empty_world(view) && crate::story::free(m);
+    crate::door_probe::tick(m, empty);
+    let drain = if empty { crate::resources::stamina_drain() } else { 0.0 };
+    crate::money_hud::update(m, empty, drain == 0.0);
+    if empty {
+        // The title uses the same mapped controls for keyboard and gamepad.
+        const OPEN_WHEEL: u32 = 0xAC4B_D4F1;
+        const PHONE: u32 = 0x4CF8_71D0;
+        for action in [OPEN_WHEEL, PHONE] {
+            m.call(n::DISABLE_CONTROL_ACTION, &Args::new().int(0).hash(action).bool(false));
+        }
+    } else {
+        crate::player_limits::clear(m);
+    }
     let player = game::player_ped(m)?;
+    if empty {
+        crate::player_limits::apply(m, player, drain);
+    }
     let hp = game::health(m, player);
     let life = life_sample(m, player, hp);
     let death_location = (life == Some(true) && !dead()).then(|| {
@@ -902,6 +939,7 @@ pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Opti
     c.swings_thrown += 1;
     drop(c);
     client.melee(target);
+    crate::pvplog::line("swing_tx", &format!("target={} serial={serial} how=edge", target.map_or("none".to_owned(), |t| t.to_string())));
     trace(m, "throw", if target.is_some() { "peer" } else { "none" }, 0, -1);
     action
 }
@@ -914,6 +952,7 @@ pub fn confirm_throw(m: &Mod, client: &Client, player: Guid, action: Option<u64>
     c.swings_thrown += 1;
     drop(c);
     client.melee(Some(peer));
+    crate::pvplog::line("swing_tx", &format!("target={peer} serial={serial} how=contact"));
     trace(m, "throw", "peer", 0, -1);
 }
 
@@ -1123,7 +1162,22 @@ pub(crate) fn apply_world(m: &Mod, view: &View) {
     if !w.ambient {
         world::no_ambient_this_frame(m);
     }
-    let c = combat();
+    let mut c = combat();
+    if crate::net::empty_world(view) && crate::story::free(m) {
+        let first = c.empty_icons_checked.is_none();
+        if c.empty_icons_checked.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
+            c.empty_icons_checked = Some(Instant::now());
+            match c.empty_icons.hide() {
+                Some((records, blips)) if first => {
+                    m.log(&format!("empty world: hid {records} map icon records and {blips} blips"));
+                }
+                None if first => m.log("empty world: map icon filtering unavailable on this title build"),
+                _ => {}
+            }
+        }
+    } else if c.empty_icons_checked.take().is_some() {
+        c.empty_icons.restore();
+    }
     let changed = c.applied.is_none_or(|a| a.weather != w.weather || a.ms_per_minute != w.ms_per_minute);
     let mut weather = c.weather;
     drop(c);
@@ -1170,6 +1224,7 @@ pub fn hits_given(m: &Mod, client: &Client, hits: &[Impact]) {
             }
         }
         client.impact(outgoing);
+        crate::pvplog::line("hit_tx", &format!("target={:?} kind={:?} dmg={} bone={} wpn={:x} rag={}", outgoing.target, outgoing.kind, outgoing.damage, outgoing.bone, outgoing.weapon & 0xffff_ffff, u8::from(outgoing.ragdoll)));
         if matches!(i.target, EntityRef::Player(_)) {
             trace(m, "sent", "peer", i.damage, i.bone);
         }
