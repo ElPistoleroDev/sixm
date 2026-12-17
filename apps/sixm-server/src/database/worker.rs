@@ -70,12 +70,35 @@ pub struct Engine {
 }
 impl Engine {
     pub fn new(root: PathBuf, mut settings: Settings) -> Self {
+        let shared = settings.mysql.is_some() || !settings.mysql_resources.is_empty();
+        if settings.enabled && settings.url.is_some() && shared {
+            // Which server a resource's data is on must never be a guess.
+            eprintln!("database disabled: set either url or mysql (with mysql_resources) under [database], not both");
+            settings.enabled = false;
+        }
+        if settings.enabled && shared {
+            let mysql = match &settings.mysql {
+                Some(url) => my::Mysql::shared(url, settings.ca.as_deref()),
+                None => Err("mysql_resources needs mysql, the address of their database".into()),
+            };
+            if let Err(e) = &mysql {
+                // Only those resources go without: the others keep their files.
+                eprintln!("database of {}: {e}", settings.mysql_resources.join(", "));
+            }
+            let backend = my::Split { shared: mysql, files: store::Sqlite::new(root.clone()) };
+            return Self::with(Arc::new(backend), root, settings);
+        }
         if settings.enabled && let Some(url) = &settings.url {
-            match pg::Postgres::new(url, settings.ca.as_deref()) {
+            let server: DatabaseResult<Arc<dyn store::Backend>> = if my::takes(&url.0) {
+                my::Mysql::new(url, settings.ca.as_deref()).map(|b| Arc::new(b) as _)
+            } else {
+                pg::Postgres::new(url, settings.ca.as_deref()).map(|b| Arc::new(b) as _)
+            };
+            match server {
                 Ok(backend) => {
-                    // The owner backs PostgreSQL up with its own tools.
+                    // The owner backs the server up with its own tools.
                     settings.daily_backup = false;
-                    return Self::with(Arc::new(backend), root, settings);
+                    return Self::with(backend, root, settings);
                 }
                 // Never SQLite instead: the players' data would seem gone.
                 Err(e) => {

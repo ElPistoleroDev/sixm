@@ -39,8 +39,10 @@ impl Engine {
             if !config.enabled || closing.load(Ordering::Acquire) {
                 return "database unavailable".into();
             }
-            if config.url.is_some() {
-                return "not with PostgreSQL: use its own tools (psql, pg_dump, pg_restore)".into();
+            match config.dialect() {
+                "postgres" => return "not with PostgreSQL: use its own tools (psql, pg_dump, pg_restore)".into(),
+                "mysql" => return "not with MySQL: use its own tools (mysql, mysqldump)".into(),
+                _ => {}
             }
             let w: Vec<_> = line.split_whitespace().collect();
             let (file,arg)=match w.as_slice(){
@@ -53,6 +55,9 @@ impl Engine {
             let file = match file {
                 Some(n) if n.starts_with("group.") && valid(&format!("{n}.db")) => Some(format!("{n}.db")),
                 Some(n) => match config.file(n) {
+                    Ok(f) if f == my::SHARED => {
+                        return "not with the shared MySQL database: use its own tools (mysql, mysqldump)".into();
+                    }
                     Ok(f) => Some(f),
                     Err(e) => return e,
                 },

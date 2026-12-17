@@ -269,7 +269,7 @@ impl Engine {
         vm.api("db")
             .raw_set("NULL", Value::NULL)
             .map_err(|e| e.to_string())?;
-        let dialect = if self.settings.url.is_some() { "postgres" } else { "sqlite" };
+        let dialect = if self.settings.shared(vm.name()) { "mysql" } else { self.settings.dialect() };
         vm.api("db")
             .raw_set("dialect", dialect)
             .map_err(|e| e.to_string())?;

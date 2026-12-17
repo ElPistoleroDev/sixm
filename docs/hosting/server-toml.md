@@ -188,6 +188,19 @@ are already here are not affected.
 
 ### Resource database
 Optional [database] settings and limits: [database guide](../modding/database.md).
+Resources keep their data in SQLite files under `data/db` unless `url` names a
+database server: `url = "postgres://user:password@host/database"` for
+[PostgreSQL](../modding/database.md#postgresql-instead-of-sqlite-files), or
+`url = "mysql://user:password@host/prefix"` (also `mariadb://`) for
+[MySQL or MariaDB](../modding/database.md#mysql-or-mariadb-instead-of-sqlite-files).
+`ca = "authority.pem"` trusts the authority that signed the server's
+certificate when it is not a public one. An address that can't be used turns
+the database off rather than falling back to files.
+Instead of `url`, `mysql = "mysql://user:password@host/database"` with
+`mysql_resources = ["shop", "bank"]` puts only those resources on one existing
+MySQL or MariaDB database, shared with other programs; the others keep their
+files. See [one shared MySQL database](../modding/database.md#one-shared-mysql-database-for-some-resources).
+Setting both `url` and `mysql` turns the database off.
 
 ## Optional game mode
 
